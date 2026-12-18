@@ -334,6 +334,7 @@
     border-color: #475569 !important;
   }
   /* Live date & time centered in top banner: bold pure black in day mode, bold pure white in night mode */
+  body.dark-mode #sheetZoomInput { background: #1f2937 !important; color: #ffffff !important; border-color: #4b5563 !important; }
   #live-clock-box [data-live-date],
   #live-clock-box [data-live-time] {
     direction: ltr !important;
@@ -342,12 +343,14 @@
   }
   #live-clock-box [data-live-date] {
     font-size: 15px !important;
-    font-weight: 800 !important;
+    font-weight: 900 !important;
+    -webkit-text-stroke: 0.35px currentColor;
     color: #000000 !important;
   }
   #live-clock-box [data-live-time] {
     font-size: 14px !important;
-    font-weight: 800 !important;
+    font-weight: 900 !important;
+    -webkit-text-stroke: 0.35px currentColor;
     color: #000000 !important;
   }
   body.dark-mode #live-clock-box [data-live-date],
@@ -704,6 +707,34 @@ function saveState(skipAutoPush) {
   }
 }
 
+const PERM_DEFS = [
+  { key: "editCells", label: "تعديل خانات اليوم الحالي" },
+  { key: "editOpening", label: "تعديل الرصيد الافتتاحي" },
+  { key: "editMaterial", label: "تعديل اسم الخامة وكودها" },
+  { key: "addMaterial", label: "إضافة خامة" },
+  { key: "deleteMaterial", label: "حذف خامة" },
+  { key: "editArchive", label: "تعديل الأرشيف" },
+  { key: "saveDay", label: "حفظ بيانات اليوم" },
+  { key: "rollover", label: "ترحيل اليوم" },
+  { key: "viewBalances", label: "عرض الرصيد النهائي والفرق" },
+  { key: "viewSummary", label: "حصر الاستهلاك والسحب" },
+  { key: "exportExcel", label: "تصدير إكسيل" }
+];
+const ROLE_DEFAULT_PERMS = {
+  manager: PERM_DEFS.map(function(p) { return p.key; }),
+  supervisor: ["editCells", "addMaterial", "deleteMaterial", "editArchive", "saveDay", "rollover", "viewBalances", "viewSummary", "exportExcel"],
+  operator: ["editCells", "saveDay", "rollover"],
+  qc: ["viewBalances", "viewSummary"],
+  purchasing: []
+};
+// الصلاحية الفعلية = تعديل خاص بالحساب (لو موجود) وإلا الافتراضي حسب تصنيف الحساب. المدير دايماً كل الصلاحيات.
+function userCan(user, key) {
+  if (!user) return false;
+  if (user.role === "manager") return true;
+  if (user.perms && typeof user.perms[key] === "boolean") return user.perms[key];
+  return (ROLE_DEFAULT_PERMS[user.role] || []).indexOf(key) !== -1;
+}
+
 function getCurrentUser() {
   return state.accounts.find(function(a) { return a.id === state.currentUserId; }) || state.accounts[0];
 }
@@ -718,6 +749,7 @@ function addNotification(type, title, details, skipSave) {
     title: title,
     details: details,
     performedBy: (user && user.name) ? user.name : "مستخدم",
+    ts: Date.now(),
     time: new Date().toLocaleString('ar-EG'),
     read: false
   });
@@ -725,6 +757,15 @@ function addNotification(type, title, details, skipSave) {
     state.notifications = state.notifications.slice(0, 150);
   }
   if (!skipSave) saveState();
+}
+// وقت الإشعار يتعرض بتوقيت جهاز اللي بيشوفه (المدير) وبصيغة 24 ساعة
+function formatNotifTime(n) {
+  let ts = Number(n && n.ts);
+  if ((!ts || isNaN(ts)) && n && n.id !== undefined) ts = parseInt(String(n.id).split("-")[0], 10);
+  if (!ts || isNaN(ts)) return String((n && n.time) || "");
+  const d = new Date(ts);
+  const p = function(x) { return String(x).padStart(2, "0"); };
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "  " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }
 function mergeRemoteNotifications(remoteList) {
   if (!Array.isArray(remoteList) || !remoteList.length) return;
@@ -905,13 +946,17 @@ function exportCSV(filename, headers, rows) {
   URL.revokeObjectURL(url);
 }
 
-function printHTMLWindow(title, bodyHTML) {
+function printHTMLWindow(title, bodyHTML, opts) {
   const win = window.open("", "_blank");
+  const logoUrl = new URL('logo.png', location.href).href;
   win.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body,body *,th,td,span,div,p,input{font-weight:700 !important;color:#000 !important}th{font-weight:800 !important}</style><title>' + title + '</title>' +
     '<style>body,body *{font-family:"Segoe UI",Tahoma,sans-serif;font-weight:700 !important;color:#000 !important}body{padding:20px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:12px}th,td{border:1px solid #000;padding:6px;text-align:center;font-weight:700 !important}th,tfoot td{background:#f3f4f6;font-weight:800 !important}.nowrap{white-space:nowrap;text-align:left}.footer{margin-top:18px;border-top:1px solid #000;padding-top:8px;font-size:12px;display:flex;justify-content:space-between;font-weight:700 !important}</style>' +
+    ((opts && opts.extraCSS) ? '<style>' + opts.extraCSS + '</style>' : '') +
     '</head><body>' +
+    ((opts && opts.watermark) ? '<img class="wm" src="' + logoUrl + '" alt="">' : '') +
     '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0A8A3E;padding-bottom:10px">' +
-    '<div><strong>Rayan for Oil Extraction and Feed Mill</strong><br>Rayan Premix Plant - Production Management</div>' +
+    '<div style="display:flex;align-items:center;gap:10px">' + ((opts && opts.logo) ? '<img src="' + logoUrl + '" style="height:50px;width:auto" alt="">' : '') +
+    '<div><strong>Rayan for Oil Extraction and Feed Mill</strong><br>Rayan Premix Plant - Production Management</div></div>' +
     '<div style="font-size:18px;font-weight:bold;color:#0A8A3E">' + title + '</div></div>' +
     bodyHTML +
     '<table dir="ltr" style="width:100%;border-collapse:collapse;margin-top:14px;table-layout:fixed;font-size:12px">' +
@@ -1052,12 +1097,75 @@ function logoutUser() {
   render();
 }
 
+// تعديل اسم/كود خامة: يتطبق على نفس الخامة في المخزنين وكل الأرشيف عشان السجل يفضل مترابط
+function renameMaterialEverywhere(oldCode, oldName, field, newVal) {
+  const touched = { levels: [], archives: [] };
+  ["9", "6"].forEach(function(lvl) {
+    let ch = false;
+    (state.data[lvl].rows || []).forEach(function(r) {
+      if (String(r.code) === oldCode && String(r.name) === oldName) { r[field] = newVal; ch = true; }
+    });
+    if (ch) { state.data[lvl].rows = sortByCode(state.data[lvl].rows); touched.levels.push(lvl); }
+    Object.keys(state.archives[lvl] || {}).forEach(function(d) {
+      let c2 = false;
+      (state.archives[lvl][d] || []).forEach(function(r) {
+        if (String(r.code) === oldCode && String(r.name) === oldName) { r[field] = newVal; c2 = true; }
+      });
+      if (c2) touched.archives.push({ level: lvl, date: d, rows: state.archives[lvl][d] });
+    });
+  });
+  return touched;
+}
+async function pushArchivesBatch(list) {
+  const url = state.sheetsUrl || (typeof DEFAULT_SHEETS_URL !== "undefined" ? DEFAULT_SHEETS_URL : "");
+  if (!url || typeof fetch !== "function" || !list || !list.length) return;
+  for (let i = 0; i < list.length; i += 3) {
+    try {
+      await fetch(url, {
+        method: "POST",
+        mode: "no-cors",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action: "save_archives", overwrite: true, archives: list.slice(i, i + 3) })
+      });
+    } catch (e) { break; }
+    if (i + 3 < list.length) await new Promise(function(r) { setTimeout(r, 3500); });
+  }
+}
+function applyMaterialInfoEdit(rowObj, field, rawVal, isArchive) {
+  const nextVal = String(rawVal === undefined || rawVal === null ? "" : rawVal).trim();
+  const oldVal = String(rowObj[field] || "");
+  const fieldAr = field === "name" ? "اسم الخامة" : "كود الخامة";
+  if (!nextVal) { alert("لا يمكن ترك " + fieldAr + " فارغاً."); render(); return; }
+  if (nextVal === oldVal) { render(); return; }
+  const oldCode = String(rowObj.code || "");
+  const oldName = String(rowObj.name || "");
+  if (field === "code") {
+    const dup = ["9", "6"].some(function(l) {
+      return (state.data[l].rows || []).some(function(r) {
+        return String(r.code).toLowerCase() === nextVal.toLowerCase() && !(String(r.code) === oldCode && String(r.name) === oldName);
+      });
+    });
+    if (dup) { alert("الكود (" + nextVal + ") مستخدم لخامة تانية، اختار كود مختلف."); render(); return; }
+  }
+  const touched = renameMaterialEverywhere(oldCode, oldName, field, nextVal);
+  addNotification(
+    "material_edit",
+    "تعديل " + fieldAr + ": " + oldName,
+    "من: " + oldVal + " ← إلى: " + nextVal + " | اتطبّق على كل المخازن والأرشيف" + (isArchive ? " (من شاشة الأرشيف)" : ""),
+    true
+  );
+  saveState();
+  touched.levels.forEach(function(l) { if (l !== state.activeLevel) scheduleAutoPushToSheets(l); });
+  pushArchivesBatch(touched.archives);
+  render();
+}
+
 function updateCell(idx, field, val) {
   const user = getCurrentUser();
   const isArchive = !!state.viewingArchiveDate;
-  if (isArchive && !["manager", "supervisor"].includes(user.role)) return;
-  if (user.role === "qc" || user.role === "purchasing") return;
-  if (field === "opening" && user.role !== "manager") return;
+  if (isArchive ? !userCan(user, "editArchive") : !userCan(user, "editCells")) return;
+  if (field === "opening" && !userCan(user, "editOpening")) return;
+  if ((field === "name" || field === "code") && !userCan(user, "editMaterial")) return;
 
   const targetRows = isArchive
     ? state.archives[state.activeLevel][state.viewingArchiveDate]
@@ -1065,6 +1173,7 @@ function updateCell(idx, field, val) {
 
   const rowObj = targetRows[idx];
   if (!rowObj) return;
+  if (field === "name" || field === "code") { applyMaterialInfoEdit(rowObj, field, val, isArchive); return; }
   const prevVal = rowObj[field];
   const numFields = ["opening", "intake", "silo", "physical"];
   const nextVal = numFields.includes(field)
@@ -1158,7 +1267,7 @@ function selectArchiveDate(dateStr) {
 
 function saveArchiveEdits() {
   const user = getCurrentUser();
-  if (!["manager", "supervisor"].includes(user.role) || !state.viewingArchiveDate) return;
+  if (!userCan(user, "editArchive") || !state.viewingArchiveDate) return;
   addNotification("archive_edit", "تعديل بيانات الأرشيف (" + state.viewingArchiveDate + ")", "تم تعديل وحفظ سجل الأرشيف لمخزن Level " + state.activeLevel + " بتاريخ " + state.viewingArchiveDate);
   saveState();
   pushArchiveToSheets(state.activeLevel, state.viewingArchiveDate, state.archives[state.activeLevel][state.viewingArchiveDate]);
@@ -1279,6 +1388,7 @@ function savedStampHTML(lvl) {
   return '<span dir="ltr" class="px-2 py-1 rounded bg-emerald-50 text-emerald-800 text-[11px] font-bold border border-emerald-200">آخر حفظ: ' + s.t + '</span>';
 }
 async function saveCurrentDayData() {
+  if (!userCan(getCurrentUser(), "saveDay")) return;
   const lvl = state.activeLevel;
   if (!state.viewingArchiveDate && state.data[lvl] && state.data[lvl].date) {
     if (!state.archives[lvl]) state.archives[lvl] = {};
@@ -1307,7 +1417,7 @@ async function saveCurrentDayData() {
 
 async function saveAndRollover() {
   const user = getCurrentUser();
-  if (user.role === "qc" || user.role === "purchasing" || state.viewingArchiveDate) return;
+  if (!userCan(user, "rollover") || state.viewingArchiveDate) return;
   const lvl = state.activeLevel;
   const curDate = state.data[lvl].date;
   const rows = state.data[lvl].rows;
@@ -1379,7 +1489,7 @@ async function saveAndRollover() {
 
 function addNewMaterial() {
   const user = getCurrentUser();
-  if (!["manager", "supervisor"].includes(user.role)) return;
+  if (!userCan(user, "addMaterial")) return;
   const name = document.getElementById("newMatName").value.trim();
   const code = document.getElementById("newMatCode").value.trim();
   const target = document.getElementById("newMatTarget").value;
@@ -1400,7 +1510,7 @@ function addNewMaterial() {
 
 function deleteMaterial(idx) {
   const user = getCurrentUser();
-  if (!["manager", "supervisor"].includes(user.role)) return;
+  if (!userCan(user, "deleteMaterial")) return;
   const lvl = state.activeLevel;
   const item = state.data[lvl].rows[idx];
   if (!confirm("هل أنت متأكد من حذف الخامة (" + item.name + " - " + item.code + ")؟")) return;
@@ -1414,12 +1524,21 @@ function deleteMaterial(idx) {
 function printBlankInventory() {
   const lvl = state.activeLevel;
   const rows = state.data[lvl].rows;
-  let tbody = rows.map(function(r, i) {
-    return '<tr><td style="width:42px;min-width:42px;text-align:center;white-space:nowrap">' + (i + 1) + '</td><td class="nowrap" style="white-space:nowrap;text-align:left;padding:5px 8px">' + r.name + '</td><td style="width:105px;min-width:95px;white-space:nowrap">' + r.code + '</td><td style="width:230px;min-width:210px"></td><td style="width:85px"></td><td style="width:85px"></td><td style="width:90px"></td></tr>';
+  const tbody = rows.map(function(r, i) {
+    return '<tr><td class="c">' + (i + 1) + '</td><td class="nm">' + r.name + '</td><td class="c cd">' + r.code + '</td><td></td><td></td><td></td><td></td></tr>';
   }).join("");
-  printHTMLWindow("نموذج جرد يدوي - مخزن Level " + lvl,
-    '<table dir="ltr" style="table-layout:auto;font-weight:bold"><thead><tr><th style="width:42px;min-width:42px;text-align:center;white-space:nowrap">S</th><th style="white-space:nowrap;text-align:center">Material</th><th style="width:105px;min-width:95px;white-space:nowrap">RM Code</th><th style="width:230px;min-width:210px">Batch Num</th><th style="width:85px">سحب من المخزن</th><th style="width:85px">الاستهلاك</th><th style="width:90px">الجرد الفعلي</th></tr></thead><tbody>' + tbody + '</tbody></table>'
-  );
+  const table = '<table dir="ltr" class="inv"><colgroup><col style="width:5%"><col style="width:31%"><col style="width:13%"><col style="width:21%"><col style="width:10%"><col style="width:10%"><col style="width:10%"></colgroup>' +
+    '<thead><tr><th>S</th><th>Material</th><th>RM Code</th><th>Batch Num</th><th>سحب من المخزن</th><th>الاستهلاك</th><th>الجرد الفعلي</th></tr></thead><tbody>' + tbody + '</tbody></table>';
+  const css = '@page{size:A4 portrait;margin:10mm}' +
+    '.wm{position:fixed;top:50%;left:50%;width:62%;max-width:560px;transform:translate(-50%,-50%);opacity:.07;z-index:-1;pointer-events:none}' +
+    'table.inv{table-layout:fixed;width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}' +
+    'table.inv th,table.inv td{border:1px solid #000;padding:5px 6px;height:27px;vertical-align:middle;overflow:hidden}' +
+    'table.inv th{background:rgba(243,244,246,.72)!important;text-align:center;line-height:1.25}' +
+    'table.inv td.c{text-align:center}' +
+    'table.inv td.nm{text-align:left;white-space:normal;word-break:break-word;line-height:1.25;padding-left:8px}' +
+    'table.inv td.cd{white-space:nowrap;font-family:Consolas,monospace}' +
+    'table.inv thead{display:table-header-group}table.inv tr{page-break-inside:avoid}';
+  printHTMLWindow("نموذج جرد يدوي - مخزن Level " + lvl, table, { logo: true, watermark: true, extraCSS: css });
 }
 
 function getLevelRowsForExactDate(lvl, selectedDate) {
@@ -1492,8 +1611,11 @@ function renderWarehouseTable(rows, user, isArchiveView) {
   const isManager = user.role === "manager";
   const isSupervisor = user.role === "supervisor";
   const isQC = user.role === "qc";
-  const isOperator = user.role === "operator";
-  const readOnly = isQC || (isArchiveView && !isManager && !isSupervisor);
+  const isOperator = !userCan(user, "viewBalances");
+  const readOnly = !userCan(user, isArchiveView ? "editArchive" : "editCells");
+  const canDelMat = userCan(user, "deleteMaterial");
+  const canEditOpening = userCan(user, "editOpening");
+  const canEditInfo = userCan(user, "editMaterial") && !readOnly;
 
   const filtered = rows.map(function(r, realIdx) { return { r: r, realIdx: realIdx }; }).filter(function(item) {
     const r = item.r;
@@ -1518,7 +1640,7 @@ function renderWarehouseTable(rows, user, isArchiveView) {
     '<th class="p-2 border border-gray-800 whitespace-nowrap" dir="rtl">ملاحظات</th>' +
     (!isOperator ? '<th class="p-2 border border-gray-800 whitespace-nowrap" dir="rtl">الفرق</th>' : '') +
     (isQC ? '<th class="p-2 border border-gray-800 whitespace-nowrap" dir="rtl">حالة الحركة</th>' : '') +
-    (((isManager || isSupervisor) && !isArchiveView) ? '<th class="p-2 border border-gray-800 whitespace-nowrap no-print" dir="rtl">حذف</th>' : '') +
+    ((canDelMat && !isArchiveView) ? '<th class="p-2 border border-gray-800 whitespace-nowrap no-print" dir="rtl">حذف</th>' : '') +
     '</tr>' +
     '<tr class="bg-[#146C38] text-white font-bold">' +
     '<th class="p-2 border border-gray-800 whitespace-nowrap">S</th>' +
@@ -1533,7 +1655,7 @@ function renderWarehouseTable(rows, user, isArchiveView) {
     '<th class="p-2 border border-gray-800 whitespace-nowrap">Notes</th>' +
     (!isOperator ? '<th class="p-2 border border-gray-800 whitespace-nowrap">difference</th>' : '') +
     (isQC ? '<th class="p-2 border border-gray-800 whitespace-nowrap" dir="rtl">حالة الحركة / الركود</th>' : '') +
-    (((isManager || isSupervisor) && !isArchiveView) ? '<th class="p-2 border border-gray-800 whitespace-nowrap no-print" dir="rtl">حذف</th>' : '') +
+    ((canDelMat && !isArchiveView) ? '<th class="p-2 border border-gray-800 whitespace-nowrap no-print" dir="rtl">حذف</th>' : '') +
     '</tr></thead><tbody>' +
     filtered.map(function(item, idx) {
       const r = item.r;
@@ -1543,10 +1665,13 @@ function renderWarehouseTable(rows, user, isArchiveView) {
       const meta = isQC ? getMaterialMovementMeta(r.code, r.name) : null;
       return '<tr class="' + (idx%2===0?'bg-white':'bg-gray-50') + ' hover:bg-emerald-50/40">' +
         '<td class="p-1.5 border border-gray-300 font-bold text-gray-600 whitespace-nowrap">' + (idx + 1) + '</td>' +
-        '<td class="p-1.5 border border-gray-300 whitespace-nowrap text-left font-semibold text-gray-900">' + r.name + '</td>' +
-        '<td class="p-1.5 border border-gray-300 font-mono font-bold text-gray-700 whitespace-nowrap">' + r.code + '</td>' +
+        (canEditInfo
+          ? '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="text" value="' + String(r.name || '').replace(/"/g, '&quot;') + '" oninput="autoFitInput(this,22)" onchange="updateCell(' + realIdx + ',\'name\',this.value)" style="' + fitWidthStyle(r.name, 22) + '" class="cell-input min-w-full text-left font-semibold whitespace-nowrap" dir="ltr"></td>' +
+            '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="text" value="' + String(r.code || '').replace(/"/g, '&quot;') + '" oninput="autoFitInput(this,10)" onchange="updateCell(' + realIdx + ',\'code\',this.value)" style="' + fitWidthStyle(r.code, 10) + '" class="cell-input min-w-full font-mono font-bold whitespace-nowrap" dir="ltr"></td>'
+          : '<td class="p-1.5 border border-gray-300 whitespace-nowrap text-left font-semibold text-gray-900">' + r.name + '</td>' +
+            '<td class="p-1.5 border border-gray-300 font-mono font-bold text-gray-700 whitespace-nowrap">' + r.code + '</td>') +
         '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="text" value="' + (r.batch || '') + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,16)" onchange="updateCell(' + realIdx + ',\'batch\',this.value)" style="' + fitWidthStyle(r.batch, 16) + '" class="cell-input min-w-full whitespace-nowrap"></td>' +
-        (!isOperator ? '<td class="p-1 border border-gray-300 whitespace-nowrap bg-amber-50/40"><input type="number" step="any" value="' + r.opening + '" ' + (!isManager?'disabled':'') + ' oninput="autoFitInput(this,9)" onchange="updateCell(' + realIdx + ',\'opening\',this.value)" style="' + fitWidthStyle(r.opening, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' : '') +
+        (!isOperator ? '<td class="p-1 border border-gray-300 whitespace-nowrap bg-amber-50/40"><input type="number" step="any" value="' + r.opening + '" ' + (!canEditOpening?'disabled':'') + ' oninput="autoFitInput(this,9)" onchange="updateCell(' + realIdx + ',\'opening\',this.value)" style="' + fitWidthStyle(r.opening, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' : '') +
         '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.intake + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,9)" onchange="updateCell(' + realIdx + ',\'intake\',this.value)" style="' + fitWidthStyle(r.intake, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
         '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.silo + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,9)" onchange="updateCell(' + realIdx + ',\'silo\',this.value)" style="' + fitWidthStyle(r.silo, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
         (!isOperator ? '<td class="p-1.5 border border-gray-300 font-extrabold text-emerald-900 bg-emerald-50/40 whitespace-nowrap">' + closing + '</td>' : '') +
@@ -1554,7 +1679,7 @@ function renderWarehouseTable(rows, user, isArchiveView) {
         '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="text" value="' + (r.notes || '') + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,27)" onchange="updateCell(' + realIdx + ',\'notes\',this.value)" placeholder="ملاحظة..." style="' + fitWidthStyle(r.notes, 27) + '" class="cell-input min-w-full text-right whitespace-nowrap" dir="rtl"></td>' +
         (!isOperator ? '<td class="p-1.5 border border-gray-300 font-bold whitespace-nowrap ' + (diff !== 0 ? 'text-red-600 bg-red-50' : 'text-gray-600') + '">' + diff + '</td>' : '') +
         (isQC ? '<td class="p-1.5 border border-gray-300 whitespace-nowrap">' + (meta.isStagnant ? '<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold">مادة راكدة</span>' : '<span class="px-2 py-0.5 rounded bg-green-100 text-green-700 font-bold">نشطة (' + meta.latestAll + ')</span>') + '</td>' : '') +
-        (((isManager || isSupervisor) && !isArchiveView) ? '<td class="p-1 border border-gray-300 no-print whitespace-nowrap"><button onclick="deleteMaterial(' + realIdx + ')" class="text-red-600 hover:text-red-800 font-bold px-2">🗑️</button></td>' : '') +
+        ((canDelMat && !isArchiveView) ? '<td class="p-1 border border-gray-300 no-print whitespace-nowrap"><button onclick="deleteMaterial(' + realIdx + ')" class="text-red-600 hover:text-red-800 font-bold px-2">🗑️</button></td>' : '') +
         '</tr>';
     }).join("") + '</tbody></table></div>';
 }
@@ -1824,6 +1949,108 @@ function pushAccountsToSheets() {
     }).catch(function() {});
   } catch (e) {}
 }
+const SCOPE_OPTIONS = [["9", "Level 9"], ["6", "Level 6"], ["both", "المخزنين (L9 & L6)"], ["purchasing", "المشتريات"]];
+const ROLE_OPTIONS = [["operator", "مشغل (Operator)"], ["supervisor", "مشرف (Supervisor)"], ["qc", "جودة (QC)"], ["purchasing", "مشتريات"], ["manager", "مدير (Manager)"]];
+function escAttr(s) { return String(s === undefined || s === null ? "" : s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;"); }
+function optionsHTML(list, cur) {
+  return list.map(function(o) { return '<option value="' + o[0] + '"' + (o[0] === cur ? " selected" : "") + ">" + o[1] + "</option>"; }).join("");
+}
+function accountLabel(list, val) {
+  const f = list.filter(function(o) { return o[0] === val; })[0];
+  return f ? f[1] : String(val);
+}
+function accountPermsPanelHTML(acc, idx) {
+  const defs = ROLE_DEFAULT_PERMS[acc.role] || [];
+  const boxes = PERM_DEFS.map(function(p) {
+    const eff = userCan(acc, p.key);
+    const changed = eff !== (defs.indexOf(p.key) !== -1);
+    return `<label class="flex items-center gap-1.5 p-1.5 rounded border ${changed ? "bg-amber-50 border-amber-300" : "bg-white border-gray-200"}">` +
+      `<input type="checkbox" ${eff ? "checked" : ""} onchange="toggleAccountPerm(${idx}, '${p.key}', this.checked)">` +
+      `<span class="font-bold">${p.label}</span>` +
+      (changed ? `<span class="text-[10px] text-amber-700 font-bold">(${eff ? "مضافة" : "محذوفة"})</span>` : "") +
+      `</label>`;
+  }).join("");
+  return `<div class="font-bold mb-1.5">صلاحيات الحساب (${escAttr(acc.name)}) — الأساس حسب التصنيف، وأي تعديل يظهر بلون مختلف:</div>` +
+    `<div class="grid grid-cols-2 md:grid-cols-3 gap-1.5">${boxes}</div>` +
+    `<div class="mt-2"><button onclick="resetAccountPerms(${idx})" class="px-2 py-1 rounded bg-gray-200 hover:bg-gray-300 font-bold text-[11px]">إرجاع الافتراضي حسب التصنيف</button></div>`;
+}
+function accountsTableHTML() {
+  const rows = state.accounts.map(function(acc, idx) {
+    const isMgr = acc.id === "manager";
+    const open = state.openAccountPerms === acc.id;
+    const hasOverrides = acc.perms && Object.keys(acc.perms).length > 0;
+    const scopeCell = isMgr ? accountLabel(SCOPE_OPTIONS, acc.scope)
+      : `<select onchange="updateAccountField(${idx}, 'scope', this.value)" class="border rounded p-1 bg-white text-[11px]">${optionsHTML(SCOPE_OPTIONS, acc.scope)}</select>`;
+    const roleCell = isMgr ? accountLabel(ROLE_OPTIONS, acc.role)
+      : `<select onchange="updateAccountField(${idx}, 'role', this.value)" class="border rounded p-1 bg-white text-[11px]">${optionsHTML(ROLE_OPTIONS, acc.role)}</select>`;
+    const permCell = isMgr ? `<span class="text-gray-400">كل الصلاحيات</span>`
+      : `<button onclick="toggleAccountPerms('${acc.id}')" class="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px]">${open ? "إخفاء" : "الصلاحيات"}${hasOverrides ? " ●" : ""}</button>`;
+    const actCell = isMgr ? `<span class="text-gray-400">أساسي</span>`
+      : `<button onclick="deleteAccount(${idx})" class="text-red-600 font-bold">حذف</button>`;
+    let tr = `<tr class="border-b">` +
+      `<td class="p-1.5 border font-bold"><input type="text" value="${escAttr(acc.name)}" onchange="updateAccountName(${idx}, this.value)" class="cell-input w-36 font-bold text-right" dir="rtl"></td>` +
+      `<td class="p-1.5 border"><div class="flex items-center justify-center gap-1"><input id="accPass_${idx}" type="password" value="${escAttr(acc.pass)}" onchange="updateAccountPass(${idx}, this.value)" class="cell-input w-24"><button type="button" onclick="togglePasswordInput('accPass_${idx}', this)" class="px-1.5 py-0.5 text-[10px] font-bold text-gray-600 hover:text-gray-900 bg-gray-100 border rounded">إظهار</button></div></td>` +
+      `<td class="p-1.5 border">${scopeCell}</td><td class="p-1.5 border">${roleCell}</td><td class="p-1.5 border">${permCell}</td><td class="p-1.5 border">${actCell}</td></tr>`;
+    if (open && !isMgr) tr += `<tr class="bg-indigo-50"><td colspan="6" class="p-2 text-right text-xs" dir="rtl">${accountPermsPanelHTML(acc, idx)}</td></tr>`;
+    return tr;
+  }).join("");
+  return `<div class="overflow-auto max-h-[55vh] border rounded"><table dir="ltr" class="w-full text-xs text-center border-collapse"><thead class="bg-gray-800 text-white"><tr>` +
+    `<th class="p-2 border">الاسم</th><th class="p-2 border">كلمة المرور</th><th class="p-2 border">النطاق</th><th class="p-2 border">التصنيف</th><th class="p-2 border">الصلاحيات</th><th class="p-2 border">إجراء</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function toggleAccountPerms(id) {
+  state.openAccountPerms = state.openAccountPerms === id ? "" : id;
+  render();
+}
+function managerOnlyAccount(idx) {
+  const user = getCurrentUser();
+  if (!user || user.role !== "manager") return null;
+  const acc = state.accounts[idx];
+  if (!acc || acc.id === "manager") return null;
+  return acc;
+}
+function commitAccountChange(title, details) {
+  addNotification("account_edit", title, details, true);
+  pushAccountsToSheets();
+  saveState(true);
+  pushNotificationsToSheets();
+  render();
+}
+function updateAccountField(idx, field, val) {
+  const acc = managerOnlyAccount(idx);
+  if (!acc) return;
+  if (field === "scope" && !SCOPE_OPTIONS.some(function(o) { return o[0] === val; })) return;
+  if (field === "role" && !ROLE_OPTIONS.some(function(o) { return o[0] === val; })) return;
+  const list = field === "scope" ? SCOPE_OPTIONS : ROLE_OPTIONS;
+  const oldVal = acc[field];
+  if (oldVal === val) return;
+  acc[field] = val;
+  commitAccountChange("تعديل حساب: " + acc.name, (field === "scope" ? "النطاق" : "التصنيف") + " | من: " + accountLabel(list, oldVal) + " ← إلى: " + accountLabel(list, val));
+}
+function toggleAccountPerm(idx, key, checked) {
+  const acc = managerOnlyAccount(idx);
+  if (!acc || !PERM_DEFS.some(function(p) { return p.key === key; })) return;
+  const isDefault = (ROLE_DEFAULT_PERMS[acc.role] || []).indexOf(key) !== -1;
+  if (!acc.perms) acc.perms = {};
+  if (checked === isDefault) delete acc.perms[key]; else acc.perms[key] = checked;
+  if (!Object.keys(acc.perms).length) delete acc.perms;
+  const label = PERM_DEFS.filter(function(p) { return p.key === key; })[0].label;
+  commitAccountChange("تعديل صلاحيات: " + acc.name, (checked ? "إضافة" : "حذف") + " صلاحية (" + label + ")");
+}
+function resetAccountPerms(idx) {
+  const acc = managerOnlyAccount(idx);
+  if (!acc) return;
+  delete acc.perms;
+  commitAccountChange("تعديل صلاحيات: " + acc.name, "إرجاع الصلاحيات للافتراضي حسب التصنيف (" + accountLabel(ROLE_OPTIONS, acc.role) + ")");
+}
+function deleteAccount(idx) {
+  const acc = managerOnlyAccount(idx);
+  if (!acc) return;
+  if (!confirm("حذف الحساب (" + acc.name + ")؟")) return;
+  state.accounts.splice(idx, 1);
+  if (state.openAccountPerms === acc.id) state.openAccountPerms = "";
+  commitAccountChange("حذف حساب: " + acc.name, "تم حذف الحساب من النظام");
+}
+
 function updateAccountPass(idx, val) {
   const user = getCurrentUser();
   if (!user || user.role !== "manager" || !state.accounts[idx]) return;
@@ -1991,9 +2218,74 @@ if (typeof window !== "undefined" && !window.__rayanAutoSyncStarted) {
     syncFromGoogleSheets(true);
   }, 30000);
 }
+// ===== تثبيت التطبيق على الجهاز (PWA) =====
+let __deferredInstallPrompt = null;
+function isStandaloneApp() {
+  try {
+    return (window.matchMedia && (window.matchMedia("(display-mode: standalone)").matches || window.matchMedia("(display-mode: fullscreen)").matches)) || window.navigator.standalone === true;
+  } catch (e) { return false; }
+}
+function isIOSDevice() {
+  const ua = navigator.userAgent || "";
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+function installButtonHTML() {
+  if (isStandaloneApp()) return "";
+  return '<button type="button" onclick="installApp()" class="ml-1.5 px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] whitespace-nowrap" dir="rtl">📲 تثبيت التطبيق</button>';
+}
+async function installApp() {
+  if (__deferredInstallPrompt) {
+    const ev = __deferredInstallPrompt;
+    __deferredInstallPrompt = null;
+    try {
+      ev.prompt();
+      await ev.userChoice;
+    } catch (e) {}
+    hideInstallBanner();
+    return;
+  }
+  if (isIOSDevice()) {
+    alert("لتثبيت التطبيق على الآيفون/الآيباد:\n1) افتح الموقع من متصفح Safari.\n2) اضغط زر المشاركة (مربع وسهم لفوق).\n3) اختار \"إضافة إلى الشاشة الرئيسية\" (Add to Home Screen).");
+  } else {
+    alert("لتثبيت التطبيق: افتح قائمة المتصفح (⋮) واختار \"تثبيت التطبيق\" أو \"إضافة إلى الشاشة الرئيسية\".\nلو الخيار مش ظاهر، افتح الموقع من متصفح Chrome أو Edge.");
+  }
+}
+function hideInstallBanner() {
+  const b = document.getElementById("rayan-install-banner");
+  if (b && b.parentNode) b.parentNode.removeChild(b);
+}
+function dismissInstallBanner() {
+  try { localStorage.setItem("rayan_install_dismissed", "1"); } catch (e) {}
+  hideInstallBanner();
+}
+function showInstallBanner() {
+  if (isStandaloneApp() || document.getElementById("rayan-install-banner")) return;
+  try { if (localStorage.getItem("rayan_install_dismissed") === "1") return; } catch (e) {}
+  const b = document.createElement("div");
+  b.id = "rayan-install-banner";
+  b.className = "no-print";
+  b.setAttribute("dir", "rtl");
+  b.style.cssText = "position:fixed;left:8px;right:8px;bottom:8px;z-index:9999;background:#0A8A3E;color:#fff;border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);font-weight:700;font-size:13px";
+  b.innerHTML = '<span>📲 ثبّت التطبيق على جهازك عشان تفتحه بسرعة زي أي تطبيق</span>' +
+    '<span style="display:flex;gap:6px;flex-shrink:0">' +
+    '<button type="button" onclick="installApp()" style="background:#fff;color:#0A8A3E;border-radius:6px;padding:5px 12px;font-weight:800">تثبيت</button>' +
+    '<button type="button" onclick="dismissInstallBanner()" style="background:rgba(255,255,255,.2);color:#fff;border-radius:6px;padding:5px 10px;font-weight:700">لاحقاً</button></span>';
+  document.body.appendChild(b);
+}
+window.addEventListener("beforeinstallprompt", function(e) {
+  e.preventDefault();
+  __deferredInstallPrompt = e;
+  setTimeout(showInstallBanner, 1500);
+});
+window.addEventListener("appinstalled", function() {
+  __deferredInstallPrompt = null;
+  hideInstallBanner();
+});
+if (isIOSDevice() && !isStandaloneApp()) setTimeout(showInstallBanner, 3000);
+
 function renderModal() {
   const user = getCurrentUser();
-  const canExcel = ["manager", "supervisor"].includes(user.role);
+  const canExcel = userCan(user, "exportExcel");
   let content = "";
 
   if (state.modal === "total") {
@@ -2154,16 +2446,7 @@ function renderModal() {
       '<select id="uScope" class="border rounded p-1.5 bg-white"><option value="9">Level 9</option><option value="6">Level 6</option><option value="both">المخزنين (L9 & L6)</option><option value="purchasing">المشتريات</option></select>' +
       '<select id="uRole" class="border rounded p-1.5 bg-white"><option value="operator">مشغل (Operator)</option><option value="supervisor">مشرف (Supervisor)</option><option value="qc">جودة (QC)</option><option value="purchasing">مشتريات</option><option value="manager">مدير (Manager)</option></select>' +
       '<button onclick="createUserAccount()" class="bg-indigo-600 text-white font-bold rounded p-1.5">+ إضافة حساب</button></div>' +
-      '<div class="overflow-auto max-h-[50vh] border rounded"><table dir="ltr" class="w-full text-xs text-center border-collapse"><thead class="bg-gray-800 text-white"><tr>' +
-      '<th class="p-2 border">الاسم</th><th class="p-2 border">كلمة المرور</th><th class="p-2 border">النطاق</th><th class="p-2 border">الصلاحية</th><th class="p-2 border">إجراء</th></tr></thead><tbody>' +
-      state.accounts.map(function(acc, idx) {
-        return '<tr class="border-b">' +
-          '<td class="p-1.5 border font-bold"><input type="text" value="' + String(acc.name || '').replace(/"/g, '&quot;') + '" onchange="updateAccountName(' + idx + ', this.value)" class="cell-input w-36 font-bold text-right" dir="rtl"></td>' +
-          '<td class="p-1.5 border"><div class="flex items-center justify-center gap-1"><input id="accPass_' + idx + '" type="password" value="' + acc.pass + '" onchange="updateAccountPass(' + idx + ', this.value)" class="cell-input w-24"><button type="button" onclick="togglePasswordInput(\'accPass_' + idx + '\', this)" class="px-1.5 py-0.5 text-[10px] font-bold text-gray-600 hover:text-gray-900 bg-gray-100 border rounded whitespace-nowrap">إظهار</button></div></td>' +
-          '<td class="p-1.5 border">' + acc.scope + '</td>' +
-          '<td class="p-1.5 border">' + acc.role + '</td>' +
-          '<td class="p-1.5 border">' + (acc.id !== 'manager' ? '<button onclick="state.accounts.splice(' + idx + ',1);pushAccountsToSheets();render()" class="text-red-600 font-bold">حذف</button>' : '<span class="text-gray-400">أساسي</span>') + '</td></tr>';
-      }).join("") + '</tbody></table></div>';
+      accountsTableHTML();
   } else if (state.modal === "notifications") {
     content = '<div class="flex justify-between items-center mb-3"><h3 class="text-lg font-extrabold">سجل إشعارات الحركة والتعديلات</h3>' +
       '<div class="flex gap-2">' +
@@ -2174,7 +2457,7 @@ function renderModal() {
       (state.notifications.length === 0 ? '<p class="text-center text-gray-500 text-xs py-6">لا توجد إشعارات مسجلة حالياً.</p>' :
         state.notifications.map(function(n) {
           return '<div class="p-2.5 rounded border text-xs ' + (n.read ? 'bg-gray-50 border-gray-200' : 'bg-rose-50 border-rose-300') + '">' +
-            '<div class="flex justify-between font-bold mb-1"><span>' + n.title + '</span><span class="text-gray-500">' + n.time + '</span></div>' +
+            '<div class="flex justify-between font-bold mb-1"><span>' + n.title + '</span><span dir="ltr" class="text-gray-500 font-bold">' + formatNotifTime(n) + '</span></div>' +
             '<p class="text-gray-700">' + n.details + '</p>' +
             '<div class="text-[11px] text-gray-500 mt-1">بواسطة: <strong>' + n.performedBy + '</strong></div></div>';
         }).join("")) + '</div>';
@@ -2191,12 +2474,9 @@ function formatLiveDateTimeParts() {
   let hh = now.getHours();
   const mm = String(now.getMinutes()).padStart(2, "0");
   const ss = String(now.getSeconds()).padStart(2, "0");
-  const ampm = hh >= 12 ? "PM" : "AM";
-  hh = hh % 12;
-  if (hh === 0) hh = 12;
   return {
     dateStr: y + "-" + m + "-" + d,
-    timeStr: String(hh).padStart(2, "0") + ":" + mm + ":" + ss + " " + ampm
+    timeStr: String(hh).padStart(2, "0") + ":" + mm + ":" + ss
   };
 }
 function updateLiveClockBox() {
@@ -2278,9 +2558,11 @@ function render() {
     '<div class="flex items-center gap-1" dir="ltr">' +
     '<span class="text-[11px] font-bold text-gray-600 mr-1" dir="rtl">الزوم:</span>' +
     '<button type="button" onclick="changeSheetZoom(-10)" title="تصغير" class="px-2 py-0.5 rounded bg-white border border-gray-300 font-extrabold text-gray-800 hover:bg-gray-200">−</button>' +
-    '<button type="button" id="sheetZoomLabel" onclick="resetSheetZoom()" title="إعادة الزوم 100%" class="px-2 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800 min-w-[44px] text-center">' + curZoom + '%</button>' +
+    '<input type="number" id="sheetZoomInput" min="30" max="300" step="1" inputmode="numeric" value="' + curZoom + '" onchange="setSheetZoom(this.value)" onkeydown="if(event.key===\'Enter\'){this.blur();}" title="اكتب رقم الزوم اللي عايزه (30 - 300)" class="w-14 px-1 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800 text-center">' +
+    '<span class="text-[11px] font-bold text-gray-700">%</span>' +
+    '<button type="button" onclick="resetSheetZoom()" title="إعادة الزوم 100%" class="px-1.5 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800">↺</button>' +
     '<button type="button" onclick="changeSheetZoom(10)" title="تكبير" class="px-2 py-0.5 rounded bg-white border border-gray-300 font-extrabold text-gray-800 hover:bg-gray-200">+</button>' +
-    '<button type="button" id="themeModeBtn" onclick="toggleThemeMode()" class="ml-1.5 px-2 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800 whitespace-nowrap" dir="rtl">' + (getThemeMode() === 'dark' ? '☀️ الوضع النهاري' : '🌙 الوضع الليلي') + '</button>' +
+    '<button type="button" id="themeModeBtn" onclick="toggleThemeMode()" class="ml-1.5 px-2 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800 whitespace-nowrap" dir="rtl">' + (getThemeMode() === 'dark' ? '☀️ الوضع النهاري' : '🌙 الوضع الليلي') + '</button>' + installButtonHTML() +
     '</div></div>' +
     '<div class="' + (mobileHidden ? 'hidden md:block' : '') + '">' +
     '<div class="mobile-toolbar-box no-print flex flex-col gap-2 mb-3 bg-gray-50 p-2.5 rounded-lg border border-gray-200">' +
@@ -2290,8 +2572,10 @@ function render() {
       '<button onclick="state.activeLevel=\'6\';state.viewingArchiveDate=\'\';render()" class="px-3 py-1.5 rounded font-bold text-xs border ' + (lvl==='6' ? 'bg-[#0A8A3E] text-white border-[#0A8A3E]' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100') + '">مخزن Level 6</button>'
       : (!isPurchasing ? '<span class="px-3 py-1.5 rounded font-bold text-xs bg-[#0A8A3E] text-white">مخزن Level ' + lvl + '</span>' : '')) +
     (!isPurchasing ? '<button onclick="printBlankInventory()" class="px-3 py-1.5 rounded font-bold text-xs bg-emerald-800 hover:bg-emerald-900 text-white">طباعة الجرد</button>' : '') +
-    ((!isPurchasing && !isQC && !isArchiveView) ? '<button type="button" onclick="saveCurrentDayData()" class="px-3 py-1.5 rounded font-bold text-xs bg-[#0A8A3E] hover:bg-emerald-800 text-white" title="يحفظ بيانات اليوم الحالي فقط، ولا يرحّل اليوم، ويمكن التعديل بعده خلال نفس اليوم">💾 حفظ بيانات اليوم</button><button onclick="saveAndRollover()" class="px-3 py-1.5 rounded font-bold text-xs bg-amber-500 hover:bg-amber-600 text-white" title="يغلق اليوم وينقل الأرصدة لليوم التالي">ترحيل اليوم</button>' + savedStampHTML(lvl) : '') +
-    ((isArchiveView && (isManager || isSupervisor)) ? '<button onclick="saveArchiveEdits()" class="px-3 py-1.5 rounded font-bold text-xs bg-blue-600 hover:bg-blue-700 text-white">حفظ تعديلات الأرشيف</button>' : '') +
+    ((!isArchiveView && userCan(user, 'saveDay')) ? '<button type="button" onclick="saveCurrentDayData()" class="px-3 py-1.5 rounded font-bold text-xs bg-[#0A8A3E] hover:bg-emerald-800 text-white" title="يحفظ بيانات اليوم الحالي فقط، ولا يرحّل اليوم، ويمكن التعديل بعده خلال نفس اليوم">💾 حفظ بيانات اليوم</button>' : '') +
+    ((!isArchiveView && userCan(user, 'rollover')) ? '<button onclick="saveAndRollover()" class="px-3 py-1.5 rounded font-bold text-xs bg-amber-500 hover:bg-amber-600 text-white" title="يغلق اليوم وينقل الأرصدة لليوم التالي">ترحيل اليوم</button>' : '') +
+    ((!isArchiveView && userCan(user, 'saveDay')) ? savedStampHTML(lvl) : '') +
+    ((isArchiveView && userCan(user, 'editArchive')) ? '<button onclick="saveArchiveEdits()" class="px-3 py-1.5 rounded font-bold text-xs bg-blue-600 hover:bg-blue-700 text-white">حفظ تعديلات الأرشيف</button>' : '') +
     '</div><div class="flex flex-wrap items-center gap-2">' +
     '<input type="text" data-search-role="mainSearch" value="' + (state.search || '').replace(/"/g, '&quot;') + '" oninput="handleSearchInput(this, \'search\')" placeholder="بحث باسم الخامة أو الكود (أكثر من حرف/رقم)..." class="border border-gray-300 rounded px-2.5 py-1 text-xs w-56 bg-white">' +
     '<div class="flex items-center gap-1.5 text-xs"><label class="font-bold">حالة المادة:</label><select onchange="state.statusFilter=this.value;render()" class="border border-gray-300 rounded px-2 py-1 bg-white font-bold">' +
@@ -2300,7 +2584,7 @@ function render() {
     '<option value="stagnant" ' + (state.statusFilter==='stagnant'?'selected':'') + '>الراكدة فقط (&gt; شهرين)</option></select></div>' +
     '<span class="px-2.5 py-1 rounded text-[11px] font-bold ' + (state.sheetsUrl ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800') + '">' + (state.sheetsUrl ? 'متصل بـ Google Sheets' : 'تخزين محلي (Level ' + lvl + ')') + '</span>' +
     '</div></div><div class="mobile-compact-row flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-200"><div class="flex items-center gap-1.5">' +
-    ((!isOperator && !isPurchasing) ? '<button onclick="state.modal=\'summary\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-slate-700 hover:bg-slate-800 text-white">حصر الاستهلاك والسحب</button><button onclick="state.modal=\'total\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-gray-700 hover:bg-gray-800 text-white">الرصيد الإجمالي (L9+L6)</button>' : '') +
+    (userCan(user, 'viewSummary') ? '<button onclick="state.modal=\'summary\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-slate-700 hover:bg-slate-800 text-white">حصر الاستهلاك والسحب</button><button onclick="state.modal=\'total\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-gray-700 hover:bg-gray-800 text-white">الرصيد الإجمالي (L9+L6)</button>' : '') +
     (isManager ? '<button onclick="state.modal=\'sheets\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-gray-200 hover:bg-gray-300 text-gray-800">ربط Google Sheets</button>' +
       '<button onclick="state.modal=\'users\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-indigo-600 hover:bg-indigo-700 text-white">إدارة الحسابات وكلمات المرور</button>' +
       '<button onclick="state.modal=\'notifications\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1">إشعارات الحركة 🔔 ' + (unreadCount > 0 ? '<span class="bg-white text-rose-700 px-1.5 rounded-full text-[10px]">' + unreadCount + '</span>' : '') + '</button>' : '') +
@@ -2324,7 +2608,7 @@ function render() {
       '<div class="flex items-center gap-2 text-sm" dir="ltr"><span class="text-gray-600">Level /</span><span class="px-3 py-0.5 bg-gray-200 rounded font-extrabold text-gray-900">' + lvl + '</span></div></div>' : '') +
     '</div>';
 
-  if ((isManager || isSupervisor) && !isArchiveView && !isPurchasing) {
+  if (userCan(user, "addMaterial") && !isArchiveView && !isPurchasing) {
     html += '<div class="mobile-add-row no-print flex flex-wrap items-center gap-2 mb-3 bg-emerald-50 border border-emerald-200 p-2 rounded text-xs">' +
       '<span class="font-bold text-emerald-900">+ إضافة خامة جديدة (ترتيب تلقائي بالكود):</span>' +
       '<input id="newMatName" type="text" placeholder="اسم المادة (Material)" class="border border-gray-300 rounded px-2 py-1 bg-white">' +
@@ -2518,13 +2802,13 @@ function toggleThemeMode() {
 function getSheetZoom() {
   if (typeof window === "undefined") return 100;
   if (typeof window.__sheetZoom === "number" && !isNaN(window.__sheetZoom)) {
-    return Math.min(180, Math.max(50, Math.round(window.__sheetZoom)));
+    return Math.min(300, Math.max(30, Math.round(window.__sheetZoom)));
   }
   let saved = 100;
   try {
     const raw = window.localStorage && window.localStorage.getItem("rayan_sheet_zoom");
     const parsed = raw ? parseInt(raw, 10) : 100;
-    if (!isNaN(parsed)) saved = Math.min(180, Math.max(50, parsed));
+    if (!isNaN(parsed)) saved = Math.min(300, Math.max(30, parsed));
   } catch (e) {}
   window.__sheetZoom = saved;
   return saved;
@@ -2539,17 +2823,29 @@ function applySheetZoom() {
   if (document.body && document.body.style) {
     document.body.style.zoom = (z === 100) ? "" : String(z / 100);
   }
-  const labelEl = document.getElementById("sheetZoomLabel");
-  if (labelEl) labelEl.textContent = z + "%";
+  const zoomInp = document.getElementById("sheetZoomInput");
+  if (zoomInp && document.activeElement !== zoomInp) zoomInp.value = z;
 }
 function changeSheetZoom(delta) {
   if (typeof window === "undefined") return;
-  const next = Math.min(180, Math.max(50, getSheetZoom() + (delta || 0)));
+  const next = Math.min(300, Math.max(30, getSheetZoom() + (delta || 0)));
   window.__sheetZoom = next;
   try {
     if (window.localStorage) window.localStorage.setItem("rayan_sheet_zoom", String(next));
   } catch (e) {}
   applySheetZoom();
+  syncStickyTableHeight();
+}
+function setSheetZoom(val) {
+  if (typeof window === "undefined") return;
+  const n = parseInt(val, 10);
+  if (isNaN(n)) { applySheetZoom(); const zi = document.getElementById("sheetZoomInput"); if (zi) zi.value = getSheetZoom(); return; }
+  const next = Math.min(300, Math.max(30, n));
+  window.__sheetZoom = next;
+  try { if (window.localStorage) window.localStorage.setItem("rayan_sheet_zoom", String(next)); } catch (e) {}
+  applySheetZoom();
+  const zi2 = document.getElementById("sheetZoomInput");
+  if (zi2) zi2.value = next;
   syncStickyTableHeight();
 }
 function resetSheetZoom() {
