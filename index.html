@@ -472,6 +472,7 @@
       font-weight: 800 !important;
     }
     th, td { padding: 4px !important; border: 1px solid #000 !important; }
+    .cell-input { border: none !important; background: transparent !important; padding: 0 !important; }
   }
 </style>
 </head>
@@ -618,8 +619,8 @@ const DEFAULT_ACCOUNTS = [
 let state = {
   accounts: JSON.parse(localStorage.getItem("rayan_accounts") || "null") || DEFAULT_ACCOUNTS,
   accountsUpdatedAt: Number(localStorage.getItem("rayan_accounts_updated_at") || "0"),
-  currentUserId: "",
-  activeLevel: "9",
+  currentUserId: (function() { try { return sessionStorage.getItem("rayan_session_user") || ""; } catch (e) { return ""; } })(),
+  activeLevel: (function() { try { return sessionStorage.getItem("rayan_session_level") || "9"; } catch (e) { return "9"; } })(),
   viewingArchiveDate: "",
   search: "",
   statusFilter: "all",
@@ -694,7 +695,16 @@ function scheduleAutoPushToSheets(lvl) {
     } catch (e) {}
   }, 900);
 }
+// الجلسة بتتحفظ في sessionStorage: الريلود (ريفريش) ميخرجش من الحساب، وقفل المتصفح/التاب أو "تسجيل الخروج" بس اللي يخرج
+function persistSession() {
+  try {
+    if (state.currentUserId) sessionStorage.setItem("rayan_session_user", state.currentUserId);
+    else sessionStorage.removeItem("rayan_session_user");
+    sessionStorage.setItem("rayan_session_level", String(state.activeLevel || "9"));
+  } catch (e) {}
+}
 function saveState(skipAutoPush) {
+  persistSession();
   localStorage.setItem("rayan_accounts", JSON.stringify(state.accounts));
   localStorage.setItem("rayan_accounts_updated_at", String(state.accountsUpdatedAt || 0));
   localStorage.setItem("rayan_user", state.currentUserId);
@@ -880,6 +890,41 @@ function calcDiff(r) {
   return Number((Number(r.physical) - calcClosing(r)).toFixed(3));
 }
 
+// الفرق للعرض = الجرد الفعلي − الجرد الحسابي. لو الجرد الفعلي فاضي والرصيد مش صفر يبان فرق (كأن الفعلي = 0) عشان تاخد بالك إنك نسيت الخانة
+function diffForDisplay(r) {
+  const closing = calcClosing(r);
+  const empty = (r.physical === "" || r.physical === null || r.physical === undefined);
+  if (empty) return { val: closing === 0 ? 0 : Number((-closing).toFixed(3)), missing: closing !== 0 };
+  return { val: calcDiff(r), missing: false };
+}
+const DIFF_TD_BASE = "diff-cell p-1.5 border border-gray-300 font-bold whitespace-nowrap ";
+function diffTdClass(d) {
+  return DIFF_TD_BASE + (d.missing ? "text-red-700 bg-red-100" : (d.val !== 0 ? "text-red-600 bg-red-50" : "text-gray-600"));
+}
+function diffTdInner(d) {
+  return '<span class="diff-val">' + d.val + '</span>' + (d.missing ? '<div class="text-[10px] font-extrabold leading-tight">الجرد الفعلي فاضي</div>' : '');
+}
+// تحديث الرصيد النهائي والفرق في نفس الصف أول بأول وانت بتكتب (قبل الحفظ)
+function liveRowCalc(el) {
+  try {
+    const tr = el.closest("tr");
+    if (!tr) return;
+    const ri = Number(tr.getAttribute("data-ri"));
+    const rows = state.viewingArchiveDate ? state.archives[state.activeLevel][state.viewingArchiveDate] : state.data[state.activeLevel].rows;
+    const base = rows && rows[ri];
+    if (!base) return;
+    const r = Object.assign({}, base);
+    ["opening", "intake", "silo", "physical"].forEach(function(f) {
+      const inp = tr.querySelector('input[data-f="' + f + '"]');
+      if (inp) r[f] = inp.value === "" ? (f === "opening" ? 0 : "") : Number(inp.value);
+    });
+    const cl = tr.querySelector(".closing-cell");
+    if (cl) cl.textContent = calcClosing(r);
+    const dc = tr.querySelector(".diff-cell");
+    if (dc) { const d = diffForDisplay(r); dc.className = diffTdClass(d); dc.innerHTML = diffTdInner(d); }
+  } catch (e) {}
+}
+
 function rayanLogoSVG() {
   return '<img src="' + new URL('rayan-logo.jpg', location.href).href + '" alt="RAYAN" class="h-14 md:h-16 w-auto max-w-full object-contain select-none">';
 }
@@ -946,13 +991,32 @@ function exportCSV(filename, headers, rows) {
   URL.revokeObjectURL(url);
 }
 
+function printTableMaxCols(html) {
+  try {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    let max = 0;
+    tmp.querySelectorAll("tr").forEach(function(tr) {
+      let n = 0;
+      Array.prototype.forEach.call(tr.children, function(c) { n += Number(c.getAttribute("colspan") || 1); });
+      if (n > max) max = n;
+    });
+    return max;
+  } catch (e) { return 0; }
+}
 function printHTMLWindow(title, bodyHTML, opts) {
+  const orient = (opts && opts.orientation) || (printTableMaxCols(bodyHTML) > 6 ? "landscape" : "portrait");
+  // عرض الورقة A4 بعد الهوامش (8 مم) بالبكسل — عشان التقرير يتصغّر لو أعرض من الورقة ويطلع كامل
+  const paperPx = Math.floor(((orient === "landscape" ? 297 : 210) - 16) * 96 / 25.4);
   const win = window.open("", "_blank");
+  if (!win) { alert("المتصفح منع فتح نافذة الطباعة. اسمح بالنوافذ المنبثقة (Pop-ups) للموقع وجرب تاني."); return; }
   const logoUrl = new URL('logo.png', location.href).href;
   win.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body,body *,th,td,span,div,p,input{font-weight:700 !important;color:#000 !important}th{font-weight:800 !important}</style><title>' + title + '</title>' +
-    '<style>body,body *{font-family:"Segoe UI",Tahoma,sans-serif;font-weight:700 !important;color:#000 !important}body{padding:20px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:12px}th,td{border:1px solid #000;padding:6px;text-align:center;font-weight:700 !important}th,tfoot td{background:#f3f4f6;font-weight:800 !important}.nowrap{white-space:nowrap;text-align:left}.footer{margin-top:18px;border-top:1px solid #000;padding-top:8px;font-size:12px;display:flex;justify-content:space-between;font-weight:700 !important}</style>' +
+    '<style>body,body *{font-family:"Segoe UI",Tahoma,sans-serif;font-weight:700 !important;color:#000 !important}body{padding:20px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:12px}th,td{border:1px solid #000;padding:6px;text-align:center;font-weight:700 !important}th,tfoot td{background:#f3f4f6;font-weight:800 !important}.nowrap{white-space:nowrap;text-align:left}.footer{margin-top:18px;border-top:1px solid #000;padding-top:8px;font-size:12px;display:flex;justify-content:space-between;font-weight:700 !important}' +
+    '@page{size:A4 ' + orient + ';margin:8mm}thead{display:table-header-group}tfoot{display:table-footer-group}tr{page-break-inside:avoid;break-inside:avoid}' +
+    '*{-webkit-print-color-adjust:exact;print-color-adjust:exact}#printRoot{margin:0 auto}@media print{body{padding:0 !important;margin:0 !important}}</style>' +
     ((opts && opts.extraCSS) ? '<style>' + opts.extraCSS + '</style>' : '') +
-    '</head><body>' +
+    '</head><body><div id="printRoot">' +
     ((opts && opts.watermark) ? '<img class="wm" src="' + logoUrl + '" alt="">' : '') +
     '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0A8A3E;padding-bottom:10px">' +
     '<div style="display:flex;align-items:center;gap:10px">' + ((opts && opts.logo) ? '<img src="' + logoUrl + '" style="height:50px;width:auto" alt="">' : '') +
@@ -972,7 +1036,7 @@ function printHTMLWindow(title, bodyHTML, opts) {
     '<td style="background:#fff;border:1px solid #333;padding:6px;text-align:center;font-weight:600">6/6/2023</td>' +
     '</tr></tbody></table>' +
     '<div style="margin-top:8px;font-size:12px;font-weight:bold;color:#0A8A3E">تم إنشاؤه وتطويره بواسطة M.Farag</div>' +
-    '<script>window.onload=function(){window.print();}<\/script></body></html>');
+    '</div><script>window.onload=function(){try{var W=' + paperPx + ',r=document.getElementById("printRoot");r.style.width=W+"px";var sw=r.scrollWidth;Array.prototype.forEach.call(r.querySelectorAll("table"),function(t){if(t.scrollWidth>sw)sw=t.scrollWidth;});if(sw>W+2){r.style.width=sw+"px";r.style.zoom=(W/sw).toFixed(4);}}catch(e){}setTimeout(function(){window.print();},250);};<\/script></body></html>');
   win.document.close();
 }
 
@@ -1087,6 +1151,7 @@ function submitGateLogin() {
   if (target.scope === "6") state.activeLevel = "6";
   state.viewingArchiveDate = "";
   state.modal = null;
+  persistSession();
   render();
 }
 
@@ -1094,6 +1159,7 @@ function logoutUser() {
   state.currentUserId = "";
   state.modal = null;
   pendingLogin = null;
+  persistSession();
   render();
 }
 
@@ -1160,6 +1226,40 @@ function applyMaterialInfoEdit(rowObj, field, rawVal, isArchive) {
   render();
 }
 
+// لو مادة راكدة (مفيش عليها سحب/استهلاك في أي مخزن لأكتر من شهرين، أو عمرها ما اتحركت) ورجع استخدامها: إشعار للمدير
+function notifyStagnantReactivation(rowObj, lvl, dayDate) {
+  try {
+    const day = normalizeDateISO(dayDate);
+    const code = String(rowObj.code || "").trim().toUpperCase();
+    const name = String(rowObj.name || "").trim().toLowerCase();
+    let last = "";
+    ["9", "6"].forEach(function(l) {
+      getLevelAllDaysDeduped(l).forEach(function(entry) {
+        if (entry.date >= day) return;
+        const f = entry.rows.find(function(r) {
+          const rc = String(r.code || "").trim().toUpperCase();
+          const rn = String(r.name || "").trim().toLowerCase();
+          return (code && rc === code) || (name && rn === name);
+        });
+        if (f && ((Number(f.intake) || 0) > 0 || (Number(f.silo) || 0) > 0) && entry.date > last) last = entry.date;
+      });
+    });
+    const gapDays = last ? Math.round((parseISODateUTC(day) - parseISODateUTC(last)) / 86400000) : null;
+    if (last && gapDays <= 60) return;
+    const key = lvl + "|" + code + "|" + day;
+    if ((state.notifications || []).some(function(n) { return n && n.type === "stagnant_back" && n.key === key; })) return;
+    addNotification(
+      "stagnant_back",
+      "مادة راكدة رجع استخدامها: " + (rowObj.name || rowObj.code || "") + " — مخزن Level " + lvl,
+      "المادة (" + (rowObj.name || "") + " / " + (rowObj.code || "") + ") رجع استخدامها في مخزن Level " + lvl + " بتاريخ " + day +
+        " | " + (last ? "آخر حركة كانت " + last + " (من " + gapDays + " يوم)" : "أول حركة مسجلة للمادة"),
+      true
+    );
+    if (state.notifications[0]) state.notifications[0].key = key;
+    pushNotificationsToSheets();
+  } catch (e) {}
+}
+
 function updateCell(idx, field, val) {
   const user = getCurrentUser();
   const isArchive = !!state.viewingArchiveDate;
@@ -1179,7 +1279,11 @@ function updateCell(idx, field, val) {
   const nextVal = numFields.includes(field)
     ? (val === "" ? (field === "opening" ? 0 : "") : Number(val))
     : val;
+  const __wasMoving = (Number(rowObj.intake) || 0) > 0 || (Number(rowObj.silo) || 0) > 0;
   rowObj[field] = nextVal;
+  if ((field === "intake" || field === "silo") && !__wasMoving && ((Number(rowObj.intake) || 0) > 0 || (Number(rowObj.silo) || 0) > 0)) {
+    notifyStagnantReactivation(rowObj, state.activeLevel, isArchive ? state.viewingArchiveDate : state.data[state.activeLevel].date);
+  }
   if (String(prevVal === undefined || prevVal === null ? "" : prevVal) !== String(nextVal === undefined || nextVal === null ? "" : nextVal)) {
     const fieldLabels = {
       opening: "الرصيد الافتتاحي",
@@ -1265,13 +1369,76 @@ function selectArchiveDate(dateStr) {
   render();
 }
 
+// الرصيد النهائي لليوم (الجرد الفعلي لو متسجل، وإلا الحسابي) — نفس قاعدة الترحيل العادي
+function carryClosingOf(r) {
+  return (r.physical !== "" && r.physical !== null && r.physical !== undefined) ? Number(r.physical) : calcClosing(r);
+}
+// يرحّل رصيد يوم الأرشيف المعدّل كافتتاحي لليوم اللي بعده، ويكمّل على كل الأيام اللي بعده (أرشيف + اليوم الحالي)
+function carryForwardFromArchiveDate(lvl, fromDate) {
+  const liveDate = state.data[lvl] && state.data[lvl].date;
+  const arch = state.archives[lvl] || {};
+  const chain = Object.keys(arch)
+    .filter(function(d) { return /^\d{4}-\d{2}-\d{2}$/.test(d) && d > fromDate && (!liveDate || d < liveDate) && Array.isArray(arch[d]) && arch[d].length; })
+    .sort()
+    .map(function(d) { return { date: d, rows: arch[d], live: false }; });
+  if (liveDate && liveDate > fromDate && state.data[lvl] && Array.isArray(state.data[lvl].rows)) {
+    chain.push({ date: liveDate, rows: state.data[lvl].rows, live: true });
+  }
+  let prevRows = arch[fromDate] || [];
+  const changedArchives = [];
+  let liveChanged = false;
+  let changedCells = 0;
+  chain.forEach(function(step) {
+    const byKey = {}, byCode = {};
+    prevRows.forEach(function(r) {
+      const c = String(r.code || "").trim().toUpperCase();
+      const n = String(r.name || "").trim().toLowerCase();
+      const v = carryClosingOf(r);
+      byKey[c + "|" + n] = v;
+      if (c && !(c in byCode)) byCode[c] = v;
+    });
+    let stepChanged = false;
+    step.rows.forEach(function(r) {
+      const c = String(r.code || "").trim().toUpperCase();
+      const n = String(r.name || "").trim().toLowerCase();
+      let v = byKey[c + "|" + n];
+      if (v === undefined && c) v = byCode[c];
+      if (v === undefined || isNaN(v)) return;
+      v = Number(Number(v).toFixed(3));
+      if (Number(r.opening) !== v) { r.opening = v; stepChanged = true; changedCells++; }
+    });
+    if (stepChanged) {
+      if (step.live) liveChanged = true;
+      else changedArchives.push({ level: lvl, date: step.date, rows: step.rows });
+    }
+    prevRows = step.rows;
+  });
+  return { days: chain.length, changedArchives: changedArchives, liveChanged: liveChanged, changedCells: changedCells, liveDate: liveDate };
+}
+
 function saveArchiveEdits() {
   const user = getCurrentUser();
   if (!userCan(user, "editArchive") || !state.viewingArchiveDate) return;
-  addNotification("archive_edit", "تعديل بيانات الأرشيف (" + state.viewingArchiveDate + ")", "تم تعديل وحفظ سجل الأرشيف لمخزن Level " + state.activeLevel + " بتاريخ " + state.viewingArchiveDate);
-  saveState();
-  pushArchiveToSheets(state.activeLevel, state.viewingArchiveDate, state.archives[state.activeLevel][state.viewingArchiveDate]);
-  alert("تم حفظ تعديلات الأرشيف وإرسال إشعار للمدير بنجاح.");
+  const lvl = state.activeLevel;
+  const d = state.viewingArchiveDate;
+  try {
+    const ae = document.activeElement;
+    if (ae && ae.blur && /^(INPUT|TEXTAREA|SELECT)$/.test(String(ae.tagName).toUpperCase())) ae.blur();
+  } catch (e) {}
+  const nextDay = addDaysToISO(d, 1);
+  if (!confirm("حفظ تعديلات أرشيف يوم (" + d + ") لمخزن Level " + lvl + " وترحيلها؟\n\nالرصيد النهائي ليوم " + d + " هيتسجل رصيد افتتاحي ليوم " + nextDay + "، وهيكمّل الترحيل على كل الأيام اللي بعده لحد اليوم الحالي (" + (state.data[lvl] ? state.data[lvl].date : "") + ").")) return;
+  const res = carryForwardFromArchiveDate(lvl, d);
+  addNotification(
+    "archive_edit",
+    "تعديل وترحيل الأرشيف (" + d + ") - Level " + lvl,
+    "تم تعديل وحفظ أرشيف مخزن Level " + lvl + " بتاريخ " + d + " وترحيل الأرصدة على الأيام اللي بعده (عددها " + res.days + "، تغيّر " + res.changedCells + " رصيد افتتاحي" + (res.liveChanged ? "، منهم اليوم الحالي " + res.liveDate : "") + ")."
+  );
+  saveState(true);
+  pushArchivesBatch([{ level: lvl, date: d, rows: state.archives[lvl][d] }].concat(res.changedArchives));
+  if (res.liveChanged) scheduleAutoPushToSheets(lvl);
+  alert("تم حفظ تعديلات أرشيف يوم " + d + " بنجاح.\n\n" +
+    (res.days ? "تم الترحيل على كل الأيام اللي بعده (" + res.days + " " + (res.days > 10 || res.days < 3 ? "يوم" : "أيام") + ")، واتعدّل " + res.changedCells + " رصيد افتتاحي" + (res.liveChanged ? " (شامل اليوم الحالي " + res.liveDate + ")" : "") + "." : "مفيش أيام بعده للترحيل عليها.") +
+    "\n\nوتم إرسال إشعار للمدير.");
   render();
 }
 
@@ -1538,7 +1705,7 @@ function printBlankInventory() {
     'table.inv td.nm{text-align:left;white-space:normal;word-break:break-word;line-height:1.25;padding-left:8px}' +
     'table.inv td.cd{white-space:nowrap;font-family:Consolas,monospace}' +
     'table.inv thead{display:table-header-group}table.inv tr{page-break-inside:avoid}';
-  printHTMLWindow("نموذج جرد يدوي - مخزن Level " + lvl, table, { logo: true, watermark: true, extraCSS: css });
+  printHTMLWindow("نموذج جرد يدوي - مخزن Level " + lvl, table, { logo: true, watermark: true, extraCSS: css, orientation: "portrait" });
 }
 
 function getLevelRowsForExactDate(lvl, selectedDate) {
@@ -1661,9 +1828,9 @@ function renderWarehouseTable(rows, user, isArchiveView) {
       const r = item.r;
       const realIdx = item.realIdx;
       const closing = calcClosing(r);
-      const diff = calcDiff(r);
+      const diffD = diffForDisplay(r);
       const meta = isQC ? getMaterialMovementMeta(r.code, r.name) : null;
-      return '<tr class="' + (idx%2===0?'bg-white':'bg-gray-50') + ' hover:bg-emerald-50/40">' +
+      return '<tr data-ri="' + realIdx + '" class="' + (idx%2===0?'bg-white':'bg-gray-50') + ' hover:bg-emerald-50/40">' +
         '<td class="p-1.5 border border-gray-300 font-bold text-gray-600 whitespace-nowrap">' + (idx + 1) + '</td>' +
         (canEditInfo
           ? '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="text" value="' + String(r.name || '').replace(/"/g, '&quot;') + '" oninput="autoFitInput(this,22)" onchange="updateCell(' + realIdx + ',\'name\',this.value)" style="' + fitWidthStyle(r.name, 22) + '" class="cell-input min-w-full text-left font-semibold whitespace-nowrap" dir="ltr"></td>' +
@@ -1671,17 +1838,57 @@ function renderWarehouseTable(rows, user, isArchiveView) {
           : '<td class="p-1.5 border border-gray-300 whitespace-nowrap text-left font-semibold text-gray-900">' + r.name + '</td>' +
             '<td class="p-1.5 border border-gray-300 font-mono font-bold text-gray-700 whitespace-nowrap">' + r.code + '</td>') +
         '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="text" value="' + (r.batch || '') + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,16)" onchange="updateCell(' + realIdx + ',\'batch\',this.value)" style="' + fitWidthStyle(r.batch, 16) + '" class="cell-input min-w-full whitespace-nowrap"></td>' +
-        (!isOperator ? '<td class="p-1 border border-gray-300 whitespace-nowrap bg-amber-50/40"><input type="number" step="any" value="' + r.opening + '" ' + (!canEditOpening?'disabled':'') + ' oninput="autoFitInput(this,9)" onchange="updateCell(' + realIdx + ',\'opening\',this.value)" style="' + fitWidthStyle(r.opening, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' : '') +
-        '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.intake + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,9)" onchange="updateCell(' + realIdx + ',\'intake\',this.value)" style="' + fitWidthStyle(r.intake, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
-        '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.silo + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,9)" onchange="updateCell(' + realIdx + ',\'silo\',this.value)" style="' + fitWidthStyle(r.silo, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
-        (!isOperator ? '<td class="p-1.5 border border-gray-300 font-extrabold text-emerald-900 bg-emerald-50/40 whitespace-nowrap">' + closing + '</td>' : '') +
-        '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.physical + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,6)" onchange="updateCell(' + realIdx + ',\'physical\',this.value)" style="' + fitWidthStyle(r.physical, 6) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
+        (!isOperator ? '<td class="p-1 border border-gray-300 whitespace-nowrap bg-amber-50/40"><input type="number" step="any" value="' + r.opening + '" ' + (!canEditOpening?'disabled':'') + ' data-f="opening" oninput="autoFitInput(this,9);liveRowCalc(this)" onchange="updateCell(' + realIdx + ',\'opening\',this.value)" style="' + fitWidthStyle(r.opening, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' : '') +
+        '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.intake + '" ' + (readOnly?'disabled':'') + ' data-f="intake" oninput="autoFitInput(this,9);liveRowCalc(this)" onchange="updateCell(' + realIdx + ',\'intake\',this.value)" style="' + fitWidthStyle(r.intake, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
+        '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.silo + '" ' + (readOnly?'disabled':'') + ' data-f="silo" oninput="autoFitInput(this,9);liveRowCalc(this)" onchange="updateCell(' + realIdx + ',\'silo\',this.value)" style="' + fitWidthStyle(r.silo, 9) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
+        (!isOperator ? '<td class="closing-cell p-1.5 border border-gray-300 font-extrabold text-emerald-900 bg-emerald-50/40 whitespace-nowrap">' + closing + '</td>' : '') +
+        '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="number" step="any" value="' + r.physical + '" ' + (readOnly?'disabled':'') + ' data-f="physical" oninput="autoFitInput(this,6);liveRowCalc(this)" onchange="updateCell(' + realIdx + ',\'physical\',this.value)" style="' + fitWidthStyle(r.physical, 6) + '" class="cell-input min-w-full font-bold whitespace-nowrap"></td>' +
         '<td class="p-1 border border-gray-300 whitespace-nowrap"><input type="text" value="' + (r.notes || '') + '" ' + (readOnly?'disabled':'') + ' oninput="autoFitInput(this,27)" onchange="updateCell(' + realIdx + ',\'notes\',this.value)" placeholder="ملاحظة..." style="' + fitWidthStyle(r.notes, 27) + '" class="cell-input min-w-full text-right whitespace-nowrap" dir="rtl"></td>' +
-        (!isOperator ? '<td class="p-1.5 border border-gray-300 font-bold whitespace-nowrap ' + (diff !== 0 ? 'text-red-600 bg-red-50' : 'text-gray-600') + '">' + diff + '</td>' : '') +
+        (!isOperator ? '<td class="' + diffTdClass(diffD) + '">' + diffTdInner(diffD) + '</td>' : '') +
         (isQC ? '<td class="p-1.5 border border-gray-300 whitespace-nowrap">' + (meta.isStagnant ? '<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold">مادة راكدة</span>' : '<span class="px-2 py-0.5 rounded bg-green-100 text-green-700 font-bold">نشطة (' + meta.latestAll + ')</span>') + '</td>' : '') +
         ((canDelMat && !isArchiveView) ? '<td class="p-1 border border-gray-300 no-print whitespace-nowrap"><button onclick="deleteMaterial(' + realIdx + ')" class="text-red-600 hover:text-red-800 font-bold px-2">🗑️</button></td>' : '') +
         '</tr>';
     }).join("") + '</tbody></table></div>';
+}
+
+// طباعة شيت المخزن (اليوم الحالي أو يوم الأرشيف المعروض) كتقرير كامل بكل الأعمدة والقيم
+function printWarehouseSheet() {
+  const user = getCurrentUser();
+  const lvl = state.activeLevel;
+  const isArchiveView = !!state.viewingArchiveDate;
+  const dayDate = isArchiveView ? state.viewingArchiveDate : state.data[lvl].date;
+  const allRows = isArchiveView ? (state.archives[lvl][state.viewingArchiveDate] || []) : state.data[lvl].rows;
+  const showBal = userCan(user, "viewBalances");
+  const rows = allRows.filter(function(r) {
+    if (state.search && !matchesMultiQuery(r, state.search)) return false;
+    if (state.statusFilter === "active") return !getMaterialMovementMeta(r.code, r.name).isStagnant;
+    if (state.statusFilter === "stagnant") return getMaterialMovementMeta(r.code, r.name).isStagnant;
+    return true;
+  });
+  const esc = function(v) { return String(v === undefined || v === null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;"); };
+  const thead = '<tr><th>S</th><th>Material</th><th>RM Code</th><th>Batch Num</th>' +
+    (showBal ? '<th>Opening Stock (kg)</th>' : '') +
+    '<th>Intake Qty. (kg)<br>الاضافه / السحب</th><th>Silo intake (kg)<br>الاستهلاك</th>' +
+    (showBal ? '<th>Closing Stock (kg)<br>الرصيد النهائي</th>' : '') +
+    '<th>Physical inventory<br>الجرد الفعلي</th><th>Notes<br>ملاحظات</th>' +
+    (showBal ? '<th>Difference<br>الفرق</th>' : '') + '</tr>';
+  let sumIn = 0, sumSilo = 0;
+  const tbody = rows.map(function(r, i) {
+    sumIn += Number(r.intake) || 0;
+    sumSilo += Number(r.silo) || 0;
+    const dD = diffForDisplay(r);
+    const diff = dD.val;
+    return '<tr><td>' + (i + 1) + '</td><td class="nowrap">' + esc(r.name) + '</td><td>' + esc(r.code) + '</td><td>' + esc(r.batch) + '</td>' +
+      (showBal ? '<td>' + esc(r.opening) + '</td>' : '') +
+      '<td>' + esc(r.intake) + '</td><td>' + esc(r.silo) + '</td>' +
+      (showBal ? '<td>' + calcClosing(r) + '</td>' : '') +
+      '<td>' + esc(r.physical) + '</td><td dir="rtl" style="text-align:right;white-space:normal">' + esc(r.notes) + '</td>' +
+      (showBal ? '<td' + (diff !== 0 ? ' style="color:#b91c1c !important"' : '') + '>' + diff + (dD.missing ? '<br><small>الجرد الفعلي فاضي</small>' : '') + '</td>' : '') + '</tr>';
+  }).join("") +
+    '<tr style="background:#f3f4f6"><td colspan="' + (showBal ? 5 : 4) + '">الإجمالي (' + rows.length + ' خامة)</td><td>' + Number(sumIn.toFixed(3)) + '</td><td>' + Number(sumSilo.toFixed(3)) + '</td><td colspan="' + (showBal ? 4 : 2) + '"></td></tr>';
+  const info = '<div style="margin-top:8px;font-size:13px">التاريخ: <span dir="ltr">' + dayDate + '</span>' + (isArchiveView ? ' (أرشيف)' : '') + ' — مخزن Level ' + lvl +
+    ((state.search || state.statusFilter !== "all") ? ' — <span style="color:#b45309 !important">مطبوع حسب البحث/الفلتر الحالي</span>' : '') + '</div>';
+  printHTMLWindow("Raw Materials Intake - Level " + lvl + " (" + dayDate + ")", info + '<table dir="ltr"><thead>' + thead + '</thead><tbody>' + tbody + '</tbody></table>', { logo: true, orientation: "landscape" });
 }
 
 function exportRolePDF() {
@@ -2530,6 +2737,8 @@ function render() {
 
   if (user.scope === "9") state.activeLevel = "9";
   if (user.scope === "6") state.activeLevel = "6";
+  if (!state.data[state.activeLevel]) state.activeLevel = "9";
+  persistSession();
 
   const lvl = state.activeLevel;
   const isArchiveView = !!state.viewingArchiveDate;
@@ -2575,7 +2784,7 @@ function render() {
     ((!isArchiveView && userCan(user, 'saveDay')) ? '<button type="button" onclick="saveCurrentDayData()" class="px-3 py-1.5 rounded font-bold text-xs bg-[#0A8A3E] hover:bg-emerald-800 text-white" title="يحفظ بيانات اليوم الحالي فقط، ولا يرحّل اليوم، ويمكن التعديل بعده خلال نفس اليوم">💾 حفظ بيانات اليوم</button>' : '') +
     ((!isArchiveView && userCan(user, 'rollover')) ? '<button onclick="saveAndRollover()" class="px-3 py-1.5 rounded font-bold text-xs bg-amber-500 hover:bg-amber-600 text-white" title="يغلق اليوم وينقل الأرصدة لليوم التالي">ترحيل اليوم</button>' : '') +
     ((!isArchiveView && userCan(user, 'saveDay')) ? savedStampHTML(lvl) : '') +
-    ((isArchiveView && userCan(user, 'editArchive')) ? '<button onclick="saveArchiveEdits()" class="px-3 py-1.5 rounded font-bold text-xs bg-blue-600 hover:bg-blue-700 text-white">حفظ تعديلات الأرشيف</button>' : '') +
+    ((isArchiveView && userCan(user, 'editArchive')) ? '<button onclick="saveArchiveEdits()" class="px-3 py-1.5 rounded font-bold text-xs bg-blue-600 hover:bg-blue-700 text-white">💾 حفظ تعديل الأرشيف وترحيل لليوم التالي</button>' : '') +
     '</div><div class="flex flex-wrap items-center gap-2">' +
     '<input type="text" data-search-role="mainSearch" value="' + (state.search || '').replace(/"/g, '&quot;') + '" oninput="handleSearchInput(this, \'search\')" placeholder="بحث باسم الخامة أو الكود (أكثر من حرف/رقم)..." class="border border-gray-300 rounded px-2.5 py-1 text-xs w-56 bg-white">' +
     '<div class="flex items-center gap-1.5 text-xs"><label class="font-bold">حالة المادة:</label><select onchange="state.statusFilter=this.value;render()" class="border border-gray-300 rounded px-2 py-1 bg-white font-bold">' +
@@ -2588,7 +2797,7 @@ function render() {
     (isManager ? '<button onclick="state.modal=\'sheets\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-gray-200 hover:bg-gray-300 text-gray-800">ربط Google Sheets</button>' +
       '<button onclick="state.modal=\'users\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-indigo-600 hover:bg-indigo-700 text-white">إدارة الحسابات وكلمات المرور</button>' +
       '<button onclick="state.modal=\'notifications\';render()" class="px-3 py-1.5 rounded font-bold text-xs bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1">إشعارات الحركة 🔔 ' + (unreadCount > 0 ? '<span class="bg-white text-rose-700 px-1.5 rounded-full text-[10px]">' + unreadCount + '</span>' : '') + '</button>' : '') +
-    ((isPurchasing || isQC) ? '<button onclick="exportRolePDF()" class="px-3 py-1.5 rounded font-bold text-xs bg-red-700 hover:bg-red-800 text-white">تصدير تقرير PDF</button>' : '<button onclick="window.print()" class="px-3 py-1.5 rounded font-bold text-xs bg-gray-800 hover:bg-gray-900 text-white">طباعة</button>') +
+    ((isPurchasing || isQC) ? '<button onclick="exportRolePDF()" class="px-3 py-1.5 rounded font-bold text-xs bg-red-700 hover:bg-red-800 text-white">تصدير تقرير PDF</button>' : '<button onclick="printWarehouseSheet()" class="px-3 py-1.5 rounded font-bold text-xs bg-gray-800 hover:bg-gray-900 text-white">طباعة</button>') +
     (isManager ? '<button onclick="downloadAppHTML()" class="px-3 py-1.5 rounded font-bold text-xs bg-[#0A8A3E] hover:bg-emerald-800 text-white">تحميل الملف HTML</button>' : '') +
     '</div></div></div>';
 
@@ -2995,6 +3204,74 @@ render();
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   window.addEventListener("load", function(){ navigator.serviceWorker.register("sw.js").catch(function(){}); });
 }
+</script>
+<script>
+// تنقّل زي الإكسيل في جدول المخزن: Enter ينزل للخانة اللي تحت (Shift+Enter يطلع)، والأسهم تتحرك بين الخانات
+(function() {
+  if (window.__rayanExcelNav) return;
+  window.__rayanExcelNav = true;
+  function cellInputAt(table, r, c) {
+    const body = table.tBodies[0];
+    if (!body || r < 0 || r >= body.rows.length) return null;
+    const tr = body.rows[r];
+    if (c < 0 || c >= tr.cells.length) return null;
+    const inp = tr.cells[c].querySelector("input.cell-input, textarea.cell-input");
+    return (inp && !inp.disabled && !inp.readOnly) ? inp : null;
+  }
+  function findTarget(table, r, c, dr, dc) {
+    const body = table.tBodies[0];
+    for (let i = 0; i < 400; i++) {
+      r += dr; c += dc;
+      if (!body || r < 0 || r >= body.rows.length) return null;
+      if (c < 0 || c >= body.rows[r].cells.length) return null;
+      const inp = cellInputAt(table, r, c);
+      if (inp) return { r: r, c: c };
+    }
+    return null;
+  }
+  function caretAllowsMove(el, key) {
+    if (el.type === "number") return true;
+    let st, en;
+    try { st = el.selectionStart; en = el.selectionEnd; } catch (e) { return true; }
+    if (st === null || st === undefined) return true;
+    const len = String(el.value || "").length;
+    if (len === 0 || (st === 0 && en === len)) return true;
+    if (st !== en) return false;
+    const rtl = (el.getAttribute("dir") || getComputedStyle(el).direction) === "rtl";
+    const towardStart = rtl ? (key === "ArrowRight") : (key === "ArrowLeft");
+    return towardStart ? st === 0 : st === len;
+  }
+  document.addEventListener("keydown", function(e) {
+    const el = e.target;
+    if (!el || !el.classList || !el.classList.contains("cell-input")) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    const td = el.closest("td");
+    const table = el.closest("table");
+    if (!td || !table || !table.closest(".warehouse-scroll-wrap")) return;
+    const tr = td.parentElement;
+    if (!tr || tr.parentElement !== table.tBodies[0]) return;
+    let dr = 0, dc = 0;
+    if (e.key === "Enter") dr = e.shiftKey ? -1 : 1;
+    else if (e.key === "ArrowDown") dr = 1;
+    else if (e.key === "ArrowUp") dr = -1;
+    else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      if (!caretAllowsMove(el, e.key)) return;
+      dc = e.key === "ArrowRight" ? 1 : -1; // الجدول اتجاهه من الشمال لليمين
+    } else return;
+    e.preventDefault();
+    const tgt = findTarget(table, tr.sectionRowIndex, td.cellIndex, dr, dc);
+    // blur يحفظ القيمة (change) وممكن يعيد رسم الجدول، وبعدين نروح للخانة الجديدة
+    el.blur();
+    if (!tgt) return;
+    const newTable = document.querySelector("#app .warehouse-scroll-wrap table");
+    const inp = newTable ? cellInputAt(newTable, tgt.r, tgt.c) : null;
+    if (inp) {
+      inp.focus();
+      try { inp.select(); } catch (err) {}
+      try { inp.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (err) {}
+    }
+  }, true);
+})();
 </script>
 </body>
 </html>
