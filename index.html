@@ -19,6 +19,12 @@
   input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
   .cell-input { width: 100%; border: 1px solid #d1d5db; border-radius: 4px; padding: 3px 6px; text-align: center; font-size: 13px; background: #fff; }
   .cell-input:focus { outline: 2px solid #0A8A3E; border-color: #0A8A3E; }
+  /* الصف كله يتحدد بإطار أخضر (زي الخلية) لما تكون بتدخل بيانات في أي خانة فيه */
+  tr.row-active > td { box-shadow: inset 0 2px 0 #0A8A3E, inset 0 -2px 0 #0A8A3E; background-color: #e9f6ee !important; }
+  tr.row-active > td:first-child { box-shadow: inset 2px 0 0 #0A8A3E, inset 0 2px 0 #0A8A3E, inset 0 -2px 0 #0A8A3E; }
+  tr.row-active > td:last-child { box-shadow: inset -2px 0 0 #0A8A3E, inset 0 2px 0 #0A8A3E, inset 0 -2px 0 #0A8A3E; }
+  body.dark-mode tr.row-active > td { background-color: #0b3d2a !important; }
+  @media print { tr.row-active > td { box-shadow: none !important; background-color: transparent !important; } }
   .cell-input:disabled { background: #f9fafb; color: #374151; border-color: transparent; }
   html, body {
     touch-action: pan-x pan-y pinch-zoom;
@@ -1018,10 +1024,11 @@ function printHTMLWindow(title, bodyHTML, opts) {
     ((opts && opts.extraCSS) ? '<style>' + opts.extraCSS + '</style>' : '') +
     '</head><body><div id="printRoot">' +
     ((opts && opts.watermark) ? '<img class="wm" src="' + logoUrl + '" alt="">' : '') +
+    ((opts && opts.headerHTML) ? opts.headerHTML :
     '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0A8A3E;padding-bottom:10px">' +
     '<div style="display:flex;align-items:center;gap:10px">' + ((opts && opts.logo) ? '<img src="' + logoUrl + '" style="height:50px;width:auto" alt="">' : '') +
     '<div><strong>Rayan for Oil Extraction and Feed Mill</strong><br>Rayan Premix Plant - Production Management</div></div>' +
-    '<div style="font-size:18px;font-weight:bold;color:#0A8A3E">' + title + '</div></div>' +
+    '<div style="font-size:18px;font-weight:bold;color:#0A8A3E">' + title + '</div></div>') +
     bodyHTML +
     '<table dir="ltr" style="width:100%;border-collapse:collapse;margin-top:14px;table-layout:fixed;font-size:12px">' +
     '<thead><tr>' +
@@ -1212,6 +1219,14 @@ function applyMaterialInfoEdit(rowObj, field, rawVal, isArchive) {
       });
     });
     if (dup) { alert("الكود (" + nextVal + ") مستخدم لخامة تانية، اختار كود مختلف."); render(); return; }
+  }
+  if (field === "name") {
+    const dupN = ["9", "6"].some(function(l) {
+      return (state.data[l].rows || []).some(function(r) {
+        return normMatText(r.name) === normMatText(nextVal) && String(r.code) !== oldCode;
+      });
+    });
+    if (dupN) { alert("الاسم (" + nextVal + ") مستخدم قبل كده لخامة تانية بكود مختلف."); render(); return; }
   }
   const touched = renameMaterialEverywhere(oldCode, oldName, field, nextVal);
   addNotification(
@@ -1654,6 +1669,81 @@ async function saveAndRollover() {
   render();
 }
 
+function normMatText(s) { return String(s === undefined || s === null ? "" : s).trim().replace(/\s+/g, " ").toLowerCase(); }
+// كل الخامات المعروفة (المخزنين + الأرشيف) كأزواج اسم/كود. الخامات الحالية لها الأولوية في شكل الكتابة
+function getMaterialCatalog() {
+  const map = {};
+  const add = function(r) {
+    const c = String(r.code || "").trim();
+    const n = String(r.name || "").trim();
+    if (!c || !n) return;
+    const k = normMatText(c);
+    if (!map[k]) map[k] = { code: c, name: n };
+  };
+  ["9", "6"].forEach(function(l) { (state.data[l].rows || []).forEach(add); });
+  ["9", "6"].forEach(function(l) {
+    Object.keys(state.archives[l] || {}).forEach(function(d) { (state.archives[l][d] || []).forEach(add); });
+  });
+  return Object.keys(map).map(function(k) { return map[k]; });
+}
+// قاعدة الربط: الكود لازم يفضل مربوط باسم واحد. نفس الكود بنفس الاسم = نفس الخامة (يتقبل)، غير كده يترفض.
+function validateNewMaterial(name, code, target) {
+  const nName = normMatText(name);
+  const nCode = normMatText(code);
+  if (!nName || !nCode) return { ok: false, msg: "يرجى إدخال اسم المادة وكود المادة." };
+  const cat = getMaterialCatalog();
+  const byCode = cat.filter(function(m) { return normMatText(m.code) === nCode; })[0];
+  const byName = cat.filter(function(m) { return normMatText(m.name) === nName; })[0];
+  if (byCode && normMatText(byCode.name) !== nName) {
+    return { ok: false, msg: "الكود (" + code.trim() + ") مستخدم قبل كده لخامة تانية: (" + byCode.name + ").\nلو دي نفس الخامة اكتب نفس الاسم بالظبط، ولو خامة جديدة اختار كود مختلف." };
+  }
+  if (byName && normMatText(byName.code) !== nCode) {
+    return { ok: false, msg: "الاسم (" + name.trim() + ") مستخدم قبل كده بكود تاني: (" + byName.code + ").\nاستخدم نفس الكود، أو غيّر الاسم لو دي خامة مختلفة." };
+  }
+  const canon = byCode || { code: code.trim(), name: name.trim() };
+  const levels = target === "both" ? ["9", "6"] : [state.activeLevel];
+  const toAdd = levels.filter(function(l) {
+    return !(state.data[l].rows || []).some(function(r) { return normMatText(r.code) === normMatText(canon.code); });
+  });
+  if (!toAdd.length) {
+    return { ok: false, msg: "الخامة (" + canon.name + " - " + canon.code + ") موجودة بالفعل في " + levels.map(function(l) { return "Level " + l; }).join(" و ") + "." };
+  }
+  return { ok: true, canon: canon, toAdd: toAdd, known: !!byCode };
+}
+// تعبئة تلقائية: لو كتبت كود معروف والاسم فاضي يتملى الاسم، ولو كتبت اسم معروف والكود فاضي يتملى الكود
+function onNewMatInput(which) {
+  const nameEl = document.getElementById("newMatName");
+  const codeEl = document.getElementById("newMatCode");
+  if (!nameEl || !codeEl) return;
+  const cat = getMaterialCatalog();
+  if (which === "code" && !nameEl.value.trim()) {
+    const f = cat.filter(function(m) { return normMatText(m.code) === normMatText(codeEl.value); })[0];
+    if (f) { nameEl.value = f.name; codeEl.value = f.code; }
+  } else if (which === "name" && !codeEl.value.trim()) {
+    const f = cat.filter(function(m) { return normMatText(m.name) === normMatText(nameEl.value); })[0];
+    if (f) { codeEl.value = f.code; nameEl.value = f.name; }
+  }
+  updateNewMatHint();
+}
+function updateNewMatHint() {
+  const el = document.getElementById("newMatHint");
+  const nameEl = document.getElementById("newMatName");
+  const codeEl = document.getElementById("newMatCode");
+  const tgt = document.getElementById("newMatTarget");
+  if (!el || !nameEl || !codeEl) return;
+  if (!nameEl.value.trim() || !codeEl.value.trim()) { el.textContent = ""; return; }
+  const v = validateNewMaterial(nameEl.value, codeEl.value, tgt ? tgt.value : "current");
+  if (!v.ok) { el.className = "text-red-700 font-bold"; el.textContent = v.msg.split("\n")[0]; return; }
+  el.className = "text-emerald-800 font-bold";
+  el.textContent = v.known ? "خامة موجودة في مخزن تاني، هتتضاف لـ " + v.toAdd.map(function(l) { return "Level " + l; }).join(" و ") : "خامة جديدة";
+}
+function matCatalogDatalistsHTML() {
+  const cat = getMaterialCatalog().sort(function(a, b) { return a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: "base" }); });
+  const esc = function(v) { return String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;"); };
+  return '<datalist id="matCodeList">' + cat.map(function(m) { return '<option value="' + esc(m.code) + '">' + esc(m.name) + '</option>'; }).join("") + '</datalist>' +
+    '<datalist id="matNameList">' + cat.map(function(m) { return '<option value="' + esc(m.name) + '">' + esc(m.code) + '</option>'; }).join("") + '</datalist>';
+}
+
 function addNewMaterial() {
   const user = getCurrentUser();
   if (!userCan(user, "addMaterial")) return;
@@ -1661,17 +1751,19 @@ function addNewMaterial() {
   const code = document.getElementById("newMatCode").value.trim();
   const target = document.getElementById("newMatTarget").value;
   if (!name || !code) { alert("يرجى إدخال اسم المادة وكود المادة."); return; }
+  const v = validateNewMaterial(name, code, target);
+  if (!v.ok) { alert(v.msg); return; }
 
-  const levelsToAdd = target === "both" ? ["9", "6"] : [state.activeLevel];
-  levelsToAdd.forEach(function(lvl) {
+  v.toAdd.forEach(function(lvl) {
     state.data[lvl].rows.push({
-      s: 0, name: name, code: code, batch: "", opening: 0, intake: "", silo: "", physical: "", notes: ""
+      s: 0, name: v.canon.name, code: v.canon.code, batch: "", opening: 0, intake: "", silo: "", physical: "", notes: ""
     });
     state.data[lvl].rows = sortByCode(state.data[lvl].rows);
   });
 
-  addNotification("add_material", "إضافة خامة جديدة: " + name, "الكود: " + code + " | النطاق: " + (target === "both" ? "Level 9 & Level 6" : "Level " + state.activeLevel));
+  addNotification("add_material", "إضافة خامة جديدة: " + v.canon.name, "الكود: " + v.canon.code + " | النطاق: " + v.toAdd.map(function(l) { return "Level " + l; }).join(" & ") + (v.known ? " | خامة موجودة في مخزن تاني (اتربطت بنفس الاسم والكود)" : ""));
   saveState();
+  v.toAdd.forEach(function(l) { if (l !== state.activeLevel) scheduleAutoPushToSheets(l); });
   render();
 }
 
@@ -1690,14 +1782,30 @@ function deleteMaterial(idx) {
 
 function printBlankInventory() {
   const lvl = state.activeLevel;
-  const rows = state.data[lvl].rows;
+  // نفس القايمة والترتيب والترقيم اللي ظاهرين على شاشة المخزن (بنفس البحث وفلتر الحالة)
+  const rows = state.data[lvl].rows.filter(function(r) {
+    if (state.search && !matchesMultiQuery(r, state.search)) return false;
+    if (state.statusFilter === "active") return !getMaterialMovementMeta(r.code, r.name).isStagnant;
+    if (state.statusFilter === "stagnant") return getMaterialMovementMeta(r.code, r.name).isStagnant;
+    return true;
+  });
+  const esc = function(v) { return String(v === undefined || v === null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;"); };
   const tbody = rows.map(function(r, i) {
-    return '<tr><td class="c">' + (i + 1) + '</td><td class="nm">' + r.name + '</td><td class="c cd">' + r.code + '</td><td></td><td></td><td></td><td></td></tr>';
+    return '<tr><td class="c">' + (i + 1) + '</td><td class="nm">' + esc(r.name) + '</td><td class="c cd">' + esc(r.code) + '</td><td></td><td></td><td></td><td></td></tr>';
   }).join("");
   const table = '<table dir="ltr" class="inv"><colgroup><col style="width:5%"><col style="width:31%"><col style="width:13%"><col style="width:21%"><col style="width:10%"><col style="width:10%"><col style="width:10%"></colgroup>' +
     '<thead><tr><th>S</th><th>Material</th><th>RM Code</th><th>Batch Num</th><th>سحب من المخزن</th><th>الاستهلاك</th><th>الجرد الفعلي</th></tr></thead><tbody>' + tbody + '</tbody></table>';
+  const logoUrl = new URL('logo.png', location.href).href;
+  // هيدر بنفس شكل نموذج الإكسيل: لوجو | Title | عنوان النموذج | بيانات الشركة، وتحتهم Date
+  const hdr = '<table dir="ltr" class="hdr"><colgroup><col style="width:27%"><col style="width:11%"><col style="width:31%"><col style="width:31%"></colgroup>' +
+    '<tr><td class="lg"><img src="' + logoUrl + '" style="height:54px;width:auto" alt=""></td><td class="lb">Title</td><td class="ttl" dir="rtl">نموذج جرد يدوي</td>' +
+    '<td class="co">Rayan for Oil Extraction and Feed Mill<br>Rayan Premix Plant<br>Production Management</td></tr>' +
+    '<tr><td class="lb">Date</td><td class="dv" colspan="2">' + esc(state.data[lvl].date) + '</td><td class="co">Warehouse: Level ' + lvl + '</td></tr></table>';
   const css = '@page{size:A4 portrait;margin:10mm}' +
-    '.wm{position:fixed;top:50%;left:50%;width:62%;max-width:560px;transform:translate(-50%,-50%);opacity:.07;z-index:-1;pointer-events:none}' +
+    '.wm{position:fixed;top:50%;left:50%;width:72%;max-width:640px;transform:translate(-50%,-50%);opacity:.16;z-index:-1;pointer-events:none}' +
+    'table.hdr{table-layout:fixed;width:100%;border-collapse:collapse;margin-top:0;font-size:13px}' +
+    'table.hdr td{border:1.5px solid #000;padding:5px 8px;height:44px;vertical-align:middle;text-align:center;background:transparent}' +
+    'table.hdr td.lg{text-align:left}table.hdr td.lb{font-size:15px}table.hdr td.ttl{font-size:20px}table.hdr td.dv{font-size:17px}table.hdr td.co{line-height:1.55;font-size:12px}' +
     'table.inv{table-layout:fixed;width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}' +
     'table.inv th,table.inv td{border:1px solid #000;padding:5px 6px;height:27px;vertical-align:middle;overflow:hidden}' +
     'table.inv th{background:rgba(243,244,246,.72)!important;text-align:center;line-height:1.25}' +
@@ -1705,7 +1813,7 @@ function printBlankInventory() {
     'table.inv td.nm{text-align:left;white-space:normal;word-break:break-word;line-height:1.25;padding-left:8px}' +
     'table.inv td.cd{white-space:nowrap;font-family:Consolas,monospace}' +
     'table.inv thead{display:table-header-group}table.inv tr{page-break-inside:avoid}';
-  printHTMLWindow("نموذج جرد يدوي - مخزن Level " + lvl, table, { logo: true, watermark: true, extraCSS: css, orientation: "portrait" });
+  printHTMLWindow("نموذج جرد يدوي - مخزن Level " + lvl, table, { watermark: true, headerHTML: hdr, extraCSS: css, orientation: "portrait" });
 }
 
 function getLevelRowsForExactDate(lvl, selectedDate) {
@@ -2425,6 +2533,39 @@ if (typeof window !== "undefined" && !window.__rayanAutoSyncStarted) {
     syncFromGoogleSheets(true);
   }, 30000);
 }
+// ===== تحديد الصف كله بإطار أخضر أثناء الإدخال =====
+document.addEventListener("focusin", function(e) {
+  const t = e.target;
+  if (!t || !t.closest || !/^(INPUT|SELECT|TEXTAREA)$/.test(String(t.tagName).toUpperCase())) return;
+  const tr = t.closest(".warehouse-scroll-wrap tbody tr");
+  document.querySelectorAll("tr.row-active").forEach(function(r) { if (r !== tr) r.classList.remove("row-active"); });
+  if (tr) tr.classList.add("row-active");
+});
+document.addEventListener("focusout", function(e) {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  const tr = t.closest("tr.row-active");
+  if (!tr) return;
+  const to = e.relatedTarget;
+  if (to && tr.contains(to)) return;
+  tr.classList.remove("row-active");
+});
+
+// ===== ريلود: تحديث الصفحة وتحميل آخر نسخة (بيمسح النسخة المخزّنة، والبيانات والدخول بيفضلوا زي ما هم) =====
+async function reloadApp() {
+  try {
+    if (typeof caches !== "undefined" && caches.keys) {
+      const ks = await caches.keys();
+      await Promise.all(ks.map(function(k) { return caches.delete(k); }));
+    }
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.update) { try { await reg.update(); } catch (e) {} }
+    }
+  } catch (e) {}
+  location.reload();
+}
+
 // ===== تثبيت التطبيق على الجهاز (PWA) =====
 let __deferredInstallPrompt = null;
 function isStandaloneApp() {
@@ -2722,6 +2863,7 @@ function render() {
         '<button type="button" onclick="togglePasswordInput(\'gatePassInput\', this)" class="px-3 py-2.5 text-xs font-bold text-gray-700 hover:text-gray-900 bg-gray-100 border-r whitespace-nowrap">إظهار</button></div>' +
         '<p id="gateErrorMsg" class="text-xs font-bold text-red-600 mb-3 hidden"></p>' +
         '<button type="button" onclick="submitGateLogin()" class="w-full bg-[#146C38] hover:bg-emerald-900 text-white font-bold py-2.5 rounded-lg text-sm">دخول</button>' +
+        '<div class="text-center mt-3"><button type="button" onclick="reloadApp()" class="px-3 py-1 rounded border border-gray-300 bg-white text-xs font-bold text-gray-800" title="تحديث الصفحة وتحميل آخر نسخة">🔄 ريلود</button></div>' +
         '</div></div>';
     }
     return;
@@ -2772,6 +2914,7 @@ function render() {
     '<button type="button" onclick="resetSheetZoom()" title="إعادة الزوم 100%" class="px-1.5 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800">↺</button>' +
     '<button type="button" onclick="changeSheetZoom(10)" title="تكبير" class="px-2 py-0.5 rounded bg-white border border-gray-300 font-extrabold text-gray-800 hover:bg-gray-200">+</button>' +
     '<button type="button" id="themeModeBtn" onclick="toggleThemeMode()" class="ml-1.5 px-2 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800 whitespace-nowrap" dir="rtl">' + (getThemeMode() === 'dark' ? '☀️ الوضع النهاري' : '🌙 الوضع الليلي') + '</button>' + installButtonHTML() +
+    '<button type="button" onclick="reloadApp()" title="تحديث الصفحة وتحميل آخر نسخة" class="ml-1.5 px-2 py-0.5 rounded bg-white border border-gray-300 font-bold text-[11px] text-gray-800 whitespace-nowrap" dir="rtl">🔄 ريلود</button>' +
     '</div></div>' +
     '<div class="' + (mobileHidden ? 'hidden md:block' : '') + '">' +
     '<div class="mobile-toolbar-box no-print flex flex-col gap-2 mb-3 bg-gray-50 p-2.5 rounded-lg border border-gray-200">' +
@@ -2820,10 +2963,11 @@ function render() {
   if (userCan(user, "addMaterial") && !isArchiveView && !isPurchasing) {
     html += '<div class="mobile-add-row no-print flex flex-wrap items-center gap-2 mb-3 bg-emerald-50 border border-emerald-200 p-2 rounded text-xs">' +
       '<span class="font-bold text-emerald-900">+ إضافة خامة جديدة (ترتيب تلقائي بالكود):</span>' +
-      '<input id="newMatName" type="text" placeholder="اسم المادة (Material)" class="border border-gray-300 rounded px-2 py-1 bg-white">' +
-      '<input id="newMatCode" type="text" placeholder="كود المادة (RM Code)" class="border border-gray-300 rounded px-2 py-1 bg-white w-36">' +
-      '<select id="newMatTarget" class="border border-gray-300 rounded px-2 py-1 bg-white"><option value="current">المخزن الحالي (Level ' + lvl + ')</option><option value="both">المخزنين معاً (L9 + L6)</option></select>' +
-      '<button onclick="addNewMaterial()" class="bg-[#0A8A3E] hover:bg-emerald-800 text-white font-bold px-3 py-1 rounded">إضافة وترتيب</button></div>';
+      matCatalogDatalistsHTML() +
+      '<input id="newMatName" type="text" list="matNameList" autocomplete="off" oninput="onNewMatInput(\'name\')" placeholder="اسم المادة (Material)" class="border border-gray-300 rounded px-2 py-1 bg-white">' +
+      '<input id="newMatCode" type="text" list="matCodeList" autocomplete="off" oninput="onNewMatInput(\'code\')" placeholder="كود المادة (RM Code)" class="border border-gray-300 rounded px-2 py-1 bg-white w-36">' +
+      '<select id="newMatTarget" onchange="updateNewMatHint()" class="border border-gray-300 rounded px-2 py-1 bg-white"><option value="current">المخزن الحالي (Level ' + lvl + ')</option><option value="both">المخزنين معاً (L9 + L6)</option></select>' +
+      '<button onclick="addNewMaterial()" class="bg-[#0A8A3E] hover:bg-emerald-800 text-white font-bold px-3 py-1 rounded">إضافة وترتيب</button><span id="newMatHint" class="font-bold"></span></div>';
   }
 
   html += '</div></div>';
