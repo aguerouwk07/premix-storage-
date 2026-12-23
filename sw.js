@@ -1,4 +1,4 @@
-const CACHE = "premix-v7";
+const CACHE = "premix-v8";
 const ASSETS = ["./", "index.html", "tailwind.css", "config.js", "manifest.webmanifest",
   "logo.png", "rayan-logo.jpg", "icon-192.png", "icon-512.png"];
 
